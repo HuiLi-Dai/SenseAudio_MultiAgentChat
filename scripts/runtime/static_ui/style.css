@@ -1398,6 +1398,185 @@ button { font-family: inherit; }
   color: var(--accent);
 }
 
+/* 对抗角色 badge — chip 上的 emoji 圆点 */
+.member-chip .member-role-badge {
+  margin-left: 6px;
+  padding: 1px 5px;
+  background: rgba(249, 115, 22, 0.12);
+  border: 1px solid rgba(249, 115, 22, 0.35);
+  color: var(--moderator);
+  border-radius: 4px;
+  font-size: 11px;
+  cursor: help;
+  user-select: none;
+}
+
+/* 立场快照气泡 — 主C 在 silent round 后发的 */
+.msg.kind-position_snapshot .bubble {
+  background: linear-gradient(135deg,
+    rgba(255, 138, 61, 0.05),
+    rgba(255, 87, 87, 0.04));
+  border: 1px solid rgba(255, 138, 61, 0.32);
+}
+.position-snapshot { display: flex; flex-direction: column; gap: 10px; }
+.position-snapshot-title {
+  font-size: 12px;
+  color: var(--text-muted);
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 6px;
+  margin-bottom: 2px;
+}
+.position-row {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+}
+.position-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+.position-agent { font-weight: 600; font-size: 13px; }
+.position-role-tag {
+  font-size: 11px;
+  padding: 1px 6px;
+  background: rgba(249, 115, 22, 0.10);
+  color: var(--moderator);
+  border-radius: 4px;
+  border: 1px solid rgba(249, 115, 22, 0.30);
+}
+.position-field {
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--text);
+  display: flex;
+  gap: 4px;
+}
+.position-field-label {
+  flex-shrink: 0;
+  color: var(--text-muted);
+  font-weight: 500;
+  min-width: 36px;
+}
+.position-field-val { word-break: break-word; }
+.position-error {
+  color: var(--danger);
+  font-size: 12px;
+  font-style: italic;
+}
+
+/* 单个 agent 的"初始立场"气泡（kind=initial_position）*/
+.msg.kind-initial_position .bubble,
+.msg.kind-proposal .bubble,
+.msg.kind-analysis .bubble,
+.msg.kind-vote_ballot .bubble {
+  background: var(--bg-elev-2);
+  border: 1px dashed var(--border-strong);
+  font-size: 12.5px;
+}
+.initial-position { display: flex; flex-direction: column; gap: 3px; }
+
+/* v1.3 流水线汇总气泡（proposal_panel / analysis_panel / vote_panel）— 主C 发的 */
+.msg.kind-proposal_panel .bubble,
+.msg.kind-analysis_panel .bubble,
+.msg.kind-vote_panel .bubble {
+  background: linear-gradient(135deg,
+    rgba(255, 138, 61, 0.05),
+    rgba(255, 87, 87, 0.04));
+  border: 1px solid rgba(255, 138, 61, 0.32);
+}
+
+/* analysis 单条/汇总里的 否决列表 */
+.analysis-rejections {
+  margin-top: 6px;
+  font-size: 12.5px;
+  color: var(--text);
+}
+.analysis-rejection-list {
+  margin: 4px 0 0 14px;
+  padding: 0;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.analysis-rejection-list li {
+  margin-bottom: 2px;
+  list-style: '- ';
+}
+
+/* vote_ballot / vote_panel 单行投票头 */
+.vote-ballot-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+.vote-arrow {
+  color: var(--text-muted);
+  font-weight: 400;
+}
+.vote-target {
+  color: var(--accent-hover);
+  font-weight: 600;
+}
+.vote-changed {
+  font-size: 11px;
+  padding: 1px 6px;
+  background: rgba(16, 185, 129, 0.10);
+  color: #10b981;
+  border-radius: 4px;
+  border: 1px solid rgba(16, 185, 129, 0.28);
+}
+
+/* vote_panel 票数横向条形 */
+.vote-tally {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  margin-bottom: 8px;
+}
+.vote-tally-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+}
+.vote-tally-name {
+  flex-shrink: 0;
+  min-width: 100px;
+  font-weight: 500;
+}
+.vote-tally-bar-wrap {
+  flex: 1;
+  height: 12px;
+  background: var(--bg-elev-2);
+  border-radius: 3px;
+  overflow: hidden;
+}
+.vote-tally-bar {
+  height: 100%;
+  background: linear-gradient(90deg, var(--accent-grad-start), var(--accent-grad-end));
+  border-radius: 3px;
+  transition: width 0.3s;
+}
+.vote-tally-count {
+  flex-shrink: 0;
+  min-width: 40px;
+  text-align: right;
+  color: var(--text-muted);
+  font-size: 11.5px;
+}
+.vote-detail-row {
+  /* 投票详情行,稍紧凑些 */
+  padding: 6px 10px;
+}
+
 /* 点 chip 模型徽章后弹出的 popover */
 .model-popover {
   position: fixed;

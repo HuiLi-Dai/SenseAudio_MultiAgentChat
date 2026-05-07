@@ -1,5 +1,57 @@
 # Version
 
+## v1.3.0 — 2026-05-08 — 决策协议重写：废 dispatcher，立 judge，走 4 阶段沉默并发流水线
+
+v1.1（per-agent 模型路由）+ v1.2（silent round + adversarial roles）跑下来还是同质化严重——投票仍向多数派靠拢、主C 还在串行 routing。这版从根上重写讨论引擎：**砍掉"主C 当 dispatcher 串行点名"这条路径，改为结构化的 4 阶段沉默并发协议**。每个阶段所有 agent 独立产出、彼此不看，主C 角色变成 judge（用户代理决策者）+ 阶段切换处的汇总者。
+
+**新决策协议（每条值得多专家讨论的用户消息会触发）**
+
+```
+classify (主C 判定: 重决策 vs 直答)
+  ↓ start_protocol
+phase_proposal (沉默并发) — 每位"假如是你来做你会怎么做"
+  ↓
+phase_analysis (沉默并发) — 每位看完所有方案后独立评估"哪个最佳/其他为什么不行"
+  ↓
+phase_vote (沉默并发) — 每位独立投票,看不到他人的票
+  ↓
+phase_summary (主C 高阶判断) — 唱票 + 判断 + @用户裁决
+```
+
+每阶段输出格式严格约束（≤40 字段段），防止 LLM 写论文式收敛。
+
+**主C 语义重写**
+
+旧主C = dispatcher：决定下一发言者、@ 谁、写过场白。每个 agent 看到主C 的暖场词后才发言，主C 控制了讨论基调，所有人都在"按主C 路径走"。
+
+新主C = judge：只在两个时刻出场——
+- **classify**：用户消息进来时，判定是 `start_protocol`（动用全员决策协议）/ `direct_answer`（主C 以用户代理身份直接回答闲聊）。不再做单 agent routing
+- **phase_summary**：阶段3 投票结束后，主C 站在用户立意上做唱票 + 高阶判断 + @用户裁决。"票数最高 ≠ 答案"，主C 可以挑战投票结果
+
+**自由讨论入口废除**：之前用户消息后主C 暖场→点名→agent发言→主C总结这条线砍掉。用户直接 @ 单个专家走 `relay` 旁路（`_handle_relay`）。
+
+**实测效果**
+
+3 人议题（usage-based vs seat-based 定价）跑下来 1:1:1 真平票——每位坚持自己 phase_proposal 时的方案，position-lock + sealed parallel 双重作用让趋同消失。主C 的 final_summary 给出"得票最高 ≠ 最优"的判断，挑出"用量制 + 阶梯封顶"的混合方案抛回给用户裁决。
+
+**实现细节**
+
+- 新文件 `scripts/runtime/sealed_rounds.py` — 通用 sealed parallel round 基础设施 + 三个具体 runner（`run_proposal_round`/`run_cross_analysis_round`/`run_silent_vote_round`）+ tally helper
+- `moderator.py` 新增 `classify_user_message()` 和 `generate_final_summary()`，前者输出 `start_protocol`/`direct_answer` 二选一，后者站在用户立意上做高阶判断
+- `chat_session._loop` 重写为 6 个 task 类型分发：`classify` / `phase_proposal` / `phase_analysis` / `phase_vote` / `phase_summary` / `relay`
+- 6 个 phase handler 自动链接（每个阶段完成时把数据 push 给下一阶段任务）
+- ChatMessage 新 kind：`proposal` / `proposal_panel` / `analysis` / `analysis_panel` / `vote_ballot` / `vote_panel`，前端按 extra 结构化渲染（票数横向条形图等）
+- 用户直接 @ 单个专家时,`submit_user_message._detect_direct_relay_target` 旁路主C,直接 stream 那一位
+
+**清理（删了什么）**
+
+- `scripts/runtime/silent_round.py` 整文件删（被 sealed_rounds.py 取代）
+- `chat_session._handle_silent_round` / `_schedule_next_turn` / `_handle_route` / `_handle_vote_request` / `_handle_final_summary` 全删
+- `_VoteBallotDecision` 类删（不再需要给串行投票包装伪 decision）
+- `_silent_round_done` chat 级 flag 删（每条消息都走 classify）
+
+回退路径：`git checkout v1.2.0`（含 silent round + adversarial role 但还是 dispatcher 模式）。
+
 ## v1.1.0 — 2026-05-07 — 群聊每个 agent 走不同模型（破同质化）
 
 audioclaw 切模型是全局的，群里所有 agent 共用同一推理底座，结果"persona 涂鸦但同一大脑"——投票几乎不出分歧、共识只是套娃。这一版让每个 agent 在群聊维度独立路由模型，从架构上换掉同质化的根因。

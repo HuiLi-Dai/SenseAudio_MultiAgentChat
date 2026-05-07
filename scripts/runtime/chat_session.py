@@ -18,23 +18,67 @@ from .bridge_discovery import AgentEndpoint, discover_endpoint
 from .chat_store import (
     ChatMember, ChatMessage, ChatMeta,
     append_message, get_chat, list_messages, update_chat,
-    add_overturned_proposal, get_overturned_proposals,
+    add_overturned_proposal,
     archive_to_file,
 )
 from .host_caller import stream_agent_turn
 from .llm_bridge import LlmMessage
 from .moderator import (
     MODERATOR_ID, get_moderator_name,
-    build_moderator_system_prompt, decide as moderator_decide,
     build_agent_chat_system_prompt,
+    classify_user_message, generate_final_summary,
 )
 from .repetition import RepetitionDetector
+from .sealed_rounds import (
+    Proposal, CrossAnalysis, Vote, Rejection,
+    run_proposal_round, run_cross_analysis_round, run_silent_vote_round,
+    tally_votes,
+)
 from .user_info import UserInfo, get_user_info
 
 
 # 自我保护阈值
 DISCUSSION_LIMIT = 20  # 讨论模式下累计 LLM 调用上限
 EXECUTE_MAX_FAILURES_PER_AGENT = 2
+
+
+def _proposal_from_dict(d: dict) -> Proposal:
+    return Proposal(
+        agent_id=d.get('agent_id', ''), agent_name=d.get('agent_name', ''),
+        role=d.get('role'),
+        summary=d.get('summary', ''),
+        key_choices=d.get('key_choices', ''),
+        rationale=d.get('rationale', ''),
+        raw_text=d.get('raw_text', ''),
+        error=d.get('error'),
+    )
+
+
+def _analysis_from_dict(d: dict) -> CrossAnalysis:
+    rejs = [Rejection(**r) if isinstance(r, dict) else r
+            for r in d.get('rejections', [])]
+    return CrossAnalysis(
+        agent_id=d.get('agent_id', ''), agent_name=d.get('agent_name', ''),
+        role=d.get('role'),
+        preferred_proposer_name=d.get('preferred_proposer_name', ''),
+        preferred_reason=d.get('preferred_reason', ''),
+        rejections=rejs,
+        raw_text=d.get('raw_text', ''),
+        error=d.get('error'),
+    )
+
+
+def _vote_from_dict(d: dict) -> Vote:
+    return Vote(
+        agent_id=d.get('agent_id', ''), agent_name=d.get('agent_name', ''),
+        role=d.get('role'),
+        voted_for_name=d.get('voted_for_name', ''),
+        reason=d.get('reason', ''),
+        changed_from_analysis=bool(d.get('changed_from_analysis', False)),
+        change_basis=d.get('change_basis', ''),
+        raw_text=d.get('raw_text', ''),
+        error=d.get('error'),
+    )
 
 
 def _texts_too_similar(a: str, b: str, threshold: float = 0.5) -> bool:
@@ -131,6 +175,8 @@ class ChatSessionRunner:
         self._schedule_in_progress = threading.Event()  # _loop 正在跑 _schedule_next_turn
         self._pending_user_trigger: Optional[str] = None  # 用户插话时若 schedule 在跑，记下等中断后再 put
         self._pending_user_lock = threading.Lock()
+        # v1.3 决策协议:每条新用户消息都走 classify(主C 决定是否触发完整流水线),
+        # 不需要 chat 级别的 silent_round_done 标志了。
         self._thread.start()
 
     # ---- 公共 API ----
@@ -201,8 +247,41 @@ class ChatSessionRunner:
             f'优先响应用户的意图，**不要**沿之前的既定路径继续推进。'
             f'{"".join(hints)}'
         )
-        self._task_queue.put(('schedule', trigger))
+
+        # —— v1.3 任务分发 ——
+        # 1) 用户消息显式 @ 了单个非主C 的专家 → 走 relay,直接让那位专家回(旁路主C)
+        # 2) 否则 → 走 classify,让主C 决定是 start_protocol(进 5 阶段) 还是 direct_answer
+        #
+        # 注：trigger 这个变量在 v1.3 没有用了(主C 不再做 dispatcher),保留只是为了
+        # 兼容现有事件流上对"插话提示"的语义,future 可清理。
+        _ = trigger
+        target_agent_id = self._detect_direct_relay_target(text, meta)
+        if target_agent_id:
+            self._task_queue.put(('relay', {
+                'agent_id': target_agent_id, 'question': text,
+            }))
+        else:
+            self._task_queue.put(('classify', {'question': text}))
         return msg
+
+    def _detect_direct_relay_target(self, text: str, meta: Optional[ChatMeta]) -> Optional[str]:
+        """如果用户消息显式 @ 了某一个**单个非主C 专家**,返回那个 agent_id;否则 None。
+
+        多 @ / @所有人 / @主C / 没 @ → 都返回 None,走正常 classify。
+        """
+        if not text or not meta:
+            return None
+        # 收集消息里所有 @专家名 的命中
+        candidates: List[str] = []
+        for m in meta.members:
+            if m.is_moderator:
+                continue
+            if not m.name:
+                continue
+            # 简单匹配:@<name> 或 @<name>(后面紧跟空格/标点/换行)
+            if f'@{m.name}' in text:
+                candidates.append(m.agent_id)
+        return candidates[0] if len(candidates) == 1 else None
 
     # ---- 暂停 / 继续 / 强制中断 ----
 
@@ -226,7 +305,8 @@ class ChatSessionRunner:
             meta.paused = False
             update_chat(meta)
         self._publish_system_notice('▶️ 已恢复讨论。')
-        self._task_queue.put(('schedule', '用户已恢复讨论，请继续。'))
+        # v1.3：恢复 = 让主C 重新分类(看用户是不是要继续推进议题还是要换路径)
+        self._task_queue.put(('classify', {'question': '用户刚恢复讨论。请基于历史上下文判断是否需要进入新一轮决策协议。'}))
 
     def cancel_current(self) -> None:
         """强制中断当前正在 stream 的 agent 输出。"""
@@ -235,16 +315,35 @@ class ChatSessionRunner:
         self._publish_system_notice('⏹️ 已请求中断当前轮次。')
 
     def request_vote(self) -> None:
-        """用户主动按"开始投票"按钮。"""
-        self._task_queue.put(('schedule', '用户请求立即发起投票（vote_request）'))
+        """用户主动按"开始投票"按钮。
+
+        v1.3：投票内化在协议阶段 3,这个按钮的语义变成"立刻强制开启一轮新协议
+        (跳过分类直接进抛方案)"。如果议题已经走完了流水线,这等于让大家再投一次。
+        """
+        meta = get_chat(self.chat_id)
+        question = meta.initial_topic if meta else '用户请求重新发起一轮决策协议'
+        self._task_queue.put(('phase_proposal', {'question': question}))
 
     def request_force_close(self) -> None:
-        """用户主动按"采纳当前讨论"按钮，要求立即出最终汇总。"""
-        self._task_queue.put(('schedule', '用户请求立即给出最终汇总（final_summary）'))
+        """用户主动按"采纳当前讨论"按钮,要求立即出最终汇总。
+
+        v1.3：直接基于群里已有的 proposal/analysis/vote 历史走 phase_summary。
+        如果历史里没有完整的流水线产物,phase_summary 会用空数据生成一个简短汇总。
+        """
+        meta = get_chat(self.chat_id)
+        if not meta:
+            return
+        # 从历史里捞最近一次流水线的产物(如果有的话)
+        proposals, analyses, votes, tally = self._collect_latest_pipeline_data()
+        question = meta.initial_topic
+        self._task_queue.put(('phase_summary', {
+            'question': question,
+            'proposals': proposals, 'analyses': analyses,
+            'votes': votes, 'tally': tally,
+        }))
 
     def request_overturn(self) -> None:
-        """用户推翻投票结果。"""
-        # 保存当前 final_summary 到 overturned 列表
+        """用户推翻投票结果 — 重启一轮决策协议,要求新方向。"""
         meta = get_chat(self.chat_id)
         if meta and meta.final_summary:
             add_overturned_proposal(self.chat_id, {
@@ -254,7 +353,30 @@ class ChatSessionRunner:
             meta.final_summary = ''
             meta.status = 'active'
             update_chat(meta)
-        self._task_queue.put(('schedule', '用户推翻了上一轮方案。请进入新一轮讨论，方案方向必须与已推翻方案不同。'))
+        question = (meta.initial_topic if meta else '') + '\n\n（用户推翻了上一轮方案,请所有专家提出方向上明显不同于已推翻方案的新方案）'
+        self._task_queue.put(('phase_proposal', {'question': question}))
+
+    def _collect_latest_pipeline_data(self):
+        """从 chat history 倒序找最近一次完整流水线的 proposal/analysis/vote/tally。
+        如果不完整,缺的字段返空 list/dict。供 force_close 用。
+        """
+        msgs = list_messages(self.chat_id)
+        proposals: list = []
+        analyses: list = []
+        votes: list = []
+        tally: dict = {}
+        # 倒序,找到最近一次的 panel 消息(优先用 panel,因为它的 extra 是聚合的)
+        for m in reversed(msgs):
+            if m.kind == 'vote_panel' and m.extra:
+                votes = m.extra.get('votes') or []
+                tally = m.extra.get('tally') or {}
+            elif m.kind == 'analysis_panel' and m.extra:
+                analyses = m.extra.get('analyses') or []
+            elif m.kind == 'proposal_panel' and m.extra:
+                proposals = m.extra.get('proposals') or []
+            if proposals and analyses and votes:
+                break
+        return proposals, analyses, votes, tally
 
     def kick_member(self, agent_id: str) -> None:
         meta = get_chat(self.chat_id)
@@ -322,6 +444,12 @@ class ChatSessionRunner:
     # ---- 内部循环 ----
 
     def _loop(self) -> None:
+        # v1.3 协议：classify → phase_proposal → phase_analysis → phase_vote → phase_summary
+        # relay 用于用户直接 @ 单个 agent 的旁路场景
+        protocol_actions = {
+            'classify', 'phase_proposal', 'phase_analysis',
+            'phase_vote', 'phase_summary', 'relay',
+        }
         while not self._stopping:
             try:
                 action, payload = self._task_queue.get(timeout=1.0)
@@ -329,22 +457,34 @@ class ChatSessionRunner:
                 continue
             if action == 'quit':
                 return
-            if action == 'schedule':
-                self._schedule_in_progress.set()
-                self._publish_running_state(True)
-                try:
-                    self._schedule_next_turn(triggered_by_user_request=payload)
-                except Exception as e:
-                    self._publish_error(str(e), traceback.format_exc())
-                finally:
-                    self._schedule_in_progress.clear()
-                    # 仅当 task_queue 没有后续 schedule 任务时，标记为非 running
-                    has_more = any(
-                        self._task_queue.queue[i][0] == 'schedule'  # type: ignore[attr-defined]
-                        for i in range(self._task_queue.qsize())
-                    ) if self._task_queue.qsize() else False
-                    if not has_more:
-                        self._publish_running_state(False)
+
+            handler = {
+                'classify': self._handle_classify,
+                'phase_proposal': self._handle_phase_proposal,
+                'phase_analysis': self._handle_phase_analysis,
+                'phase_vote': self._handle_phase_vote,
+                'phase_summary': self._handle_phase_summary,
+                'relay': self._handle_relay,
+            }.get(action)
+
+            if handler is None:
+                self._publish_error(f'未知任务类型: {action}', '')
+                continue
+
+            self._schedule_in_progress.set()
+            self._publish_running_state(True)
+            try:
+                handler(payload)
+            except Exception as e:
+                self._publish_error(f'[{action}] {e}', traceback.format_exc())
+            finally:
+                self._schedule_in_progress.clear()
+                has_more = any(
+                    self._task_queue.queue[i][0] in protocol_actions  # type: ignore[attr-defined]
+                    for i in range(self._task_queue.qsize())
+                ) if self._task_queue.qsize() else False
+                if not has_more:
+                    self._publish_running_state(False)
 
     def _publish_running_state(self, running: bool) -> None:
         self._publish_event(ChatEvent(
@@ -382,6 +522,377 @@ class ChatSessionRunner:
             return ep
         return ep.with_model(member.model_override)
 
+    # ============================================================
+    # v1.3 决策协议 — 沉默并发流水线
+    # classify → phase_proposal → phase_analysis → phase_vote → phase_summary
+    # ============================================================
+
+    def _resolve_silent_members(self, meta: ChatMeta):
+        """为 sealed parallel rounds 准备 (agent, endpoint, role_tag) 三元组列表。
+        过滤掉主C 和找不到 agent_loader 实例的成员。"""
+        member_agents = self._resolve_members(meta)
+        out = []
+        for ag in member_agents:
+            ep = self._expert_endpoint(ag.id, meta)
+            mb = next((m for m in meta.members if m.agent_id == ag.id), None)
+            role_tag = mb.discussion_role if mb else None
+            out.append((ag, ep, role_tag))
+        return out
+
+    # ---- classify ----
+
+    def _handle_classify(self, payload: dict) -> None:
+        """让主C 决定:用户这条消息是 start_protocol(动用全员决策) 还是 direct_answer(主C 直答)?"""
+        question = (payload or {}).get('question', '').strip()
+        if not question:
+            return
+        meta = get_chat(self.chat_id)
+        if not meta:
+            return
+        # 没有专家 → 主C 必须直答
+        if not any(not m.is_moderator for m in meta.members):
+            self._publish_moderator_msg('（群里没有专家，主C 直接回应）', kind='message')
+            return
+
+        endpoint = self._moderator_endpoint()
+        members = self._resolve_members(meta)
+        history = list_messages(self.chat_id)
+        try:
+            result = classify_user_message(
+                endpoint=endpoint,
+                user_info=self._user_info,
+                members=members,
+                initial_topic=meta.initial_topic,
+                history=history,
+                user_message=question,
+            )
+        except Exception as e:
+            # 兜底：分类失败默认走 protocol（多视角好过缺席）
+            self._publish_error(f'classify 异常,退化到 start_protocol: {e}', traceback.format_exc())
+            self._task_queue.put(('phase_proposal', {'question': question}))
+            return
+
+        self._publish_thought(f'分类决策: {result.action}\n理由: {result.reason}')
+
+        if result.action == 'direct_answer':
+            text = result.direct_answer_text or '(主C 选择直接回答但未给出文本)'
+            self._publish_moderator_msg(text, kind='message')
+            return
+        # start_protocol → 进流水线
+        self._task_queue.put(('phase_proposal', {'question': question}))
+        self._discussion_calls += 1  # 主C 自己的分类调用算一次
+
+    # ---- phase 1: proposal ----
+
+    def _handle_phase_proposal(self, payload: dict) -> None:
+        question = (payload or {}).get('question', '').strip()
+        meta = get_chat(self.chat_id)
+        if not question or not meta:
+            return
+        members = self._resolve_silent_members(meta)
+        if not members:
+            return
+        self._publish_system_notice(
+            f'阶段 1/4 — 抛方案：{len(members)} 位专家正在独立产出方案（彼此不看）...'
+        )
+        proposals = run_proposal_round(
+            question=question, members=members,
+            timeout_per_agent=30, max_workers=min(8, len(members)),
+        )
+        # 各 agent 自己的提案作为单独 message 入库
+        for p in proposals:
+            if p.error:
+                continue
+            text = (
+                f'方案概要：{p.summary}\n'
+                f'关键选择：{p.key_choices}\n'
+                f'为什么这么做：{p.rationale}'
+            )
+            agent_msg = ChatMessage(
+                id='', chat_id=self.chat_id, role='agent',
+                sender_id=p.agent_id, sender_name=p.agent_name,
+                mentioned=[], text=text, mode='chat',
+                kind='proposal', timestamp=time.time(),
+                extra=p.to_dict(),
+            )
+            saved = append_message(self.chat_id, agent_msg)
+            self._publish_message_event(saved, finalized=True)
+
+        # 阶段汇总(panel)
+        panel_text = self._render_proposal_panel(proposals)
+        panel_msg = ChatMessage(
+            id='', chat_id=self.chat_id, role='moderator',
+            sender_id=MODERATOR_ID, sender_name=get_moderator_name(),
+            mentioned=[], text=panel_text, kind='proposal_panel',
+            timestamp=time.time(),
+            extra={'proposals': [p.to_dict() for p in proposals]},
+        )
+        saved = append_message(self.chat_id, panel_msg)
+        self._publish_message_event(saved, finalized=True)
+        self._discussion_calls += sum(1 for p in proposals if not p.error)
+
+        # 进入阶段 2
+        self._task_queue.put(('phase_analysis', {
+            'question': question,
+            'proposals': [p.to_dict() for p in proposals],
+        }))
+
+    # ---- phase 2: cross analysis ----
+
+    def _handle_phase_analysis(self, payload: dict) -> None:
+        question = (payload or {}).get('question', '').strip()
+        proposals_raw = (payload or {}).get('proposals') or []
+        proposals = [_proposal_from_dict(d) for d in proposals_raw]
+        meta = get_chat(self.chat_id)
+        if not question or not meta or not proposals:
+            return
+        members = self._resolve_silent_members(meta)
+        if not members:
+            return
+        self._publish_system_notice(
+            f'阶段 2/4 — 交叉分析：{len(members)} 位专家正在独立评估全部方案（彼此不看）...'
+        )
+        analyses = run_cross_analysis_round(
+            question=question, proposals=proposals, members=members,
+            timeout_per_agent=45, max_workers=min(8, len(members)),
+        )
+        # 单 agent 分析入库
+        for a in analyses:
+            if a.error:
+                continue
+            text_lines = [
+                f'偏好：{a.preferred_proposer_name}',
+                f'偏好理由：{a.preferred_reason}',
+            ]
+            if a.rejections:
+                text_lines.append('否决：')
+                for r in a.rejections:
+                    text_lines.append(f'- {r.proposer_name}：{r.reason}')
+            agent_msg = ChatMessage(
+                id='', chat_id=self.chat_id, role='agent',
+                sender_id=a.agent_id, sender_name=a.agent_name,
+                mentioned=[], text='\n'.join(text_lines), mode='chat',
+                kind='analysis', timestamp=time.time(),
+                extra=a.to_dict(),
+            )
+            saved = append_message(self.chat_id, agent_msg)
+            self._publish_message_event(saved, finalized=True)
+
+        # 阶段汇总
+        panel_text = self._render_analysis_panel(analyses)
+        panel_msg = ChatMessage(
+            id='', chat_id=self.chat_id, role='moderator',
+            sender_id=MODERATOR_ID, sender_name=get_moderator_name(),
+            mentioned=[], text=panel_text, kind='analysis_panel',
+            timestamp=time.time(),
+            extra={'analyses': [a.to_dict() for a in analyses]},
+        )
+        saved = append_message(self.chat_id, panel_msg)
+        self._publish_message_event(saved, finalized=True)
+        self._discussion_calls += sum(1 for a in analyses if not a.error)
+
+        # 进入阶段 3
+        self._task_queue.put(('phase_vote', {
+            'question': question,
+            'proposals': [p.to_dict() for p in proposals],
+            'analyses': [a.to_dict() for a in analyses],
+        }))
+
+    # ---- phase 3: silent vote ----
+
+    def _handle_phase_vote(self, payload: dict) -> None:
+        question = (payload or {}).get('question', '').strip()
+        proposals = [_proposal_from_dict(d) for d in (payload or {}).get('proposals') or []]
+        analyses = [_analysis_from_dict(d) for d in (payload or {}).get('analyses') or []]
+        meta = get_chat(self.chat_id)
+        if not question or not meta or not proposals:
+            return
+        members = self._resolve_silent_members(meta)
+        if not members:
+            return
+        self._publish_system_notice(
+            f'阶段 3/4 — 沉默投票：{len(members)} 位专家正在独立投票（看不到彼此的票）...'
+        )
+        votes = run_silent_vote_round(
+            question=question, proposals=proposals, analyses=analyses,
+            members=members,
+            timeout_per_agent=30, max_workers=min(8, len(members)),
+        )
+        # 单 agent 投票入库
+        for v in votes:
+            if v.error:
+                continue
+            change_note = f' （从初始倾向改变：{v.change_basis}）' if v.changed_from_analysis else ''
+            text = f'投票：{v.voted_for_name}\n理由：{v.reason}{change_note}'
+            agent_msg = ChatMessage(
+                id='', chat_id=self.chat_id, role='agent',
+                sender_id=v.agent_id, sender_name=v.agent_name,
+                mentioned=[], text=text, mode='chat',
+                kind='vote_ballot', timestamp=time.time(),
+                extra=v.to_dict(),
+            )
+            saved = append_message(self.chat_id, agent_msg)
+            self._publish_message_event(saved, finalized=True)
+
+        tally = tally_votes(votes, proposals)
+        # 阶段汇总
+        panel_text = self._render_vote_panel(votes, tally)
+        panel_msg = ChatMessage(
+            id='', chat_id=self.chat_id, role='moderator',
+            sender_id=MODERATOR_ID, sender_name=get_moderator_name(),
+            mentioned=[], text=panel_text, kind='vote_panel',
+            timestamp=time.time(),
+            extra={
+                'votes': [v.to_dict() for v in votes],
+                'tally': tally,
+            },
+        )
+        saved = append_message(self.chat_id, panel_msg)
+        self._publish_message_event(saved, finalized=True)
+        self._discussion_calls += sum(1 for v in votes if not v.error)
+
+        # 进入阶段 4
+        self._task_queue.put(('phase_summary', {
+            'question': question,
+            'proposals': [p.to_dict() for p in proposals],
+            'analyses': [a.to_dict() for a in analyses],
+            'votes': [v.to_dict() for v in votes],
+            'tally': tally,
+        }))
+
+    # ---- phase 4: 主C 唱票 + 高阶判断 + @用户 ----
+
+    def _handle_phase_summary(self, payload: dict) -> None:
+        question = (payload or {}).get('question', '').strip()
+        proposals = [_proposal_from_dict(d) for d in (payload or {}).get('proposals') or []]
+        analyses = [_analysis_from_dict(d) for d in (payload or {}).get('analyses') or []]
+        votes = [_vote_from_dict(d) for d in (payload or {}).get('votes') or []]
+        tally = (payload or {}).get('tally') or {}
+        meta = get_chat(self.chat_id)
+        if not meta:
+            return
+        members = self._resolve_members(meta)
+        endpoint = self._moderator_endpoint()
+        self._publish_system_notice('阶段 4/4 — 主C 正在做唱票 + 高阶判断 + @用户...')
+        try:
+            summary_text = generate_final_summary(
+                endpoint=endpoint, user_info=self._user_info,
+                members=members, initial_topic=meta.initial_topic,
+                user_question=question,
+                proposals=proposals, analyses=analyses, votes=votes,
+                tally=tally,
+            )
+        except Exception as e:
+            self._publish_error(f'final_summary 失败: {e}', traceback.format_exc())
+            return
+
+        # 直接落库为 final_summary,前端按既有 final_summary 渲染
+        msg = ChatMessage(
+            id='', chat_id=self.chat_id, role='moderator',
+            sender_id=MODERATOR_ID, sender_name=get_moderator_name(),
+            mentioned=['user'], text=summary_text,
+            kind='final_summary', timestamp=time.time(),
+        )
+        saved = append_message(self.chat_id, msg)
+        # 同步存到 meta.final_summary,旧的"采纳/推翻"按钮可继续使用
+        meta.final_summary = summary_text
+        meta.status = 'active'
+        update_chat(meta)
+        self._publish_message_event(saved, finalized=True)
+        self._publish_event(ChatEvent(
+            type='chat_state', chat_id=self.chat_id,
+            payload={'state': 'awaiting_user_after_vote', 'final_summary': summary_text},
+        ))
+        self._discussion_calls += 1
+
+    # ---- direct relay (用户 @ 单个专家的旁路) ----
+
+    def _handle_relay(self, payload: dict) -> None:
+        agent_id = (payload or {}).get('agent_id', '')
+        question = (payload or {}).get('question', '').strip()
+        meta = get_chat(self.chat_id)
+        if not meta or not agent_id or not question:
+            return
+        ag = next((a for a in self._resolve_members(meta) if a.id == agent_id), None)
+        if ag is None:
+            self._publish_system_notice(f'目标 agent {agent_id} 不在群里,无法 relay')
+            return
+        # 复用 _stream_agent_response 跑一次该 agent
+        from .moderator import ModeratorDecision  # 类型提示用
+        decision = ModeratorDecision(
+            action='route', mode='chat',
+            next_speaker=ag.id, speaker_name=ag.name,
+            instruction=question, say_to_user='', reason='direct relay', raw='',
+        )
+        self._publish_thought(f'用户直接 @ {ag.name},旁路主C')
+        self._stream_agent_response(ag, decision, self._resolve_members(meta), meta)
+
+    # ---- 阶段 panel 渲染（markdown 文本，extra 里有结构化数据备前端用）----
+
+    def _render_proposal_panel(self, proposals: List[Proposal]) -> str:
+        lines = ['💡 **阶段 1：抛方案** — 各专家独立产出（无相互锚定）', '']
+        for p in proposals:
+            head = f'**{p.agent_name}**'
+            if p.role:
+                from .discussion_roles import get_role
+                r = get_role(p.role)
+                if r:
+                    head += f' {r.badge}'
+            if p.error:
+                lines.append(f'{head}：[未响应] {p.error}')
+                lines.append('')
+                continue
+            lines.append(head)
+            lines.append(f'- 方案概要：{p.summary}')
+            lines.append(f'- 关键选择：{p.key_choices}')
+            lines.append(f'- 为什么：{p.rationale}')
+            lines.append('')
+        return '\n'.join(lines).rstrip()
+
+    def _render_analysis_panel(self, analyses: List[CrossAnalysis]) -> str:
+        lines = ['🔬 **阶段 2：交叉分析** — 各专家独立评估全部方案', '']
+        for a in analyses:
+            head = f'**{a.agent_name}**'
+            if a.role:
+                from .discussion_roles import get_role
+                r = get_role(a.role)
+                if r:
+                    head += f' {r.badge}'
+            if a.error:
+                lines.append(f'{head}：[未响应] {a.error}')
+                lines.append('')
+                continue
+            lines.append(head)
+            lines.append(f'- 偏好 → {a.preferred_proposer_name}：{a.preferred_reason}')
+            for r in a.rejections:
+                lines.append(f'  - 否决 {r.proposer_name}：{r.reason}')
+            lines.append('')
+        return '\n'.join(lines).rstrip()
+
+    def _render_vote_panel(self, votes: List[Vote], tally: Dict[str, int]) -> str:
+        lines = ['🗳️ **阶段 3：沉默投票** — 各专家独立投票（看不到彼此）', '']
+        # 票数分布
+        if tally:
+            sorted_tally = sorted(tally.items(), key=lambda kv: -kv[1])
+            lines.append('**票数分布**：')
+            for name, count in sorted_tally:
+                lines.append(f'- {name}: {count} 票')
+            lines.append('')
+        # 每位 voter 的票 + 是否改变
+        lines.append('**每位投票详情**：')
+        for v in votes:
+            if v.error:
+                lines.append(f'- **{v.agent_name}**：[未响应]')
+                continue
+            change_tag = ' ⟳ 改变倾向' if v.changed_from_analysis else ''
+            lines.append(f'- **{v.agent_name}** → {v.voted_for_name}{change_tag}：{v.reason}')
+            if v.changed_from_analysis and v.change_basis:
+                lines.append(f'    依据：{v.change_basis}')
+        return '\n'.join(lines)
+
+    # 已删除：_handle_silent_round（v1.2 沉默轮）— v1.3 phase_proposal 取代之。
+    # 需要回看历史实现：git checkout v1.2.0
+
     def _publish_thought(self, text: str) -> None:
         """主C 的思考过程（reason），作为可隐藏的 thought 消息推送."""
         if not text or not text.strip():
@@ -395,108 +906,8 @@ class ChatSessionRunner:
         msg = append_message(self.chat_id, msg)
         self._publish_message_event(msg, finalized=True)
 
-    def _schedule_next_turn(self, triggered_by_user_request: Optional[str] = None) -> None:
-        meta = get_chat(self.chat_id)
-        if not meta:
-            return
-        if meta.status != 'active':
-            return
-        # 暂停态：一律不调度，避免投票完成的 schedule（带 trigger）绕过暂停继续输出 final_summary
-        # （resume()/submit_user_message() 会把 paused 设回 False 再 put schedule，所以不会卡死）
-        if meta.paused:
-            return
-        # 已经收口（final_summary 已出）→ 等用户操作（采纳/推翻/继续讨论），不再自动调度
-        if meta.final_summary and not triggered_by_user_request:
-            return
-        # 进入新一轮调度，清掉中断信号：
-        # - _user_just_spoke：主C 已经看到/识别了用户的新消息
-        # - _cancel_current：上一次 cancel 已经作废（如果当时没 stream 在跑，标志会一直 set，
-        #   下一轮 agent 第一个 token 就会被错误打断成 "(无输出)（已被用户打断）"）
-        self._user_just_spoke.clear()
-        self._cancel_current.clear()
-
-        # 自我保护：讨论调用阈值
-        # 每次触发后把"下次提示阈值"往上抬 20，避免用户答应继续后又被立刻拦下来
-        if self._discussion_calls >= self._next_warning_threshold and not triggered_by_user_request:
-            self._publish_system_notice(
-                f'已经累计 {self._discussion_calls} 次讨论调用未收口（阈值 {self._next_warning_threshold}），'
-                f'主C 求助 {self._user_info.nickname}'
-            )
-            triggered_by_user_request = (
-                f'已累计 {self._discussion_calls} 次讨论调用，请你输出 ask_user，建议 '
-                f'{self._user_info.nickname} 决定：继续讨论 / 立即投票 / 收口。'
-            )
-            # 下一次警告阈值 = 当前 + 20（"再给 20 轮"）
-            self._next_warning_threshold = self._discussion_calls + DISCUSSION_LIMIT
-
-        # 这里只用来确保 endpoint 可用 + 触发自动发现；具体调 LLM 时按角色分流
-        self._ensure_endpoint()
-        member_agents = self._resolve_members(meta)
-        history = list_messages(self.chat_id)
-
-        # 构造主C 的 system prompt
-        moderator_prompt = build_moderator_system_prompt(
-            user_info=self._user_info,
-            members=member_agents,
-            initial_topic=meta.initial_topic,
-            overturned_proposals=get_overturned_proposals(self.chat_id),
-            vote_round=meta.vote_round,
-        )
-
-        # 主C 用秘书设置的模型（默认 senseaudio-s2）
-        moderator_endpoint = self._moderator_endpoint()
-        decision = moderator_decide(
-            endpoint=moderator_endpoint,
-            user_info=self._user_info,
-            members=member_agents,
-            moderator_system_prompt=moderator_prompt,
-            history=history,
-            triggered_by_user_request=triggered_by_user_request,
-        )
-        self._discussion_calls += 1  # 主C 自身的 LLM 调用也计入
-
-        # 主C 的思考过程（reason）作为可折叠的 thought 消息推送
-        thought_parts = []
-        if decision.reason:
-            thought_parts.append(f'选择理由：{decision.reason}')
-        thought_parts.append(f'下一步动作：{decision.action} | 模式：{decision.mode}')
-        if decision.next_speaker:
-            thought_parts.append(f'指派给：{decision.speaker_name or decision.next_speaker}')
-        self._publish_thought('\n'.join(thought_parts))
-
-        # say_to_user 是主C 的"过场白"；当 action 是 ask_user / final_summary 时，
-        # instruction 本身就是给用户的正文，没必要再重复一段同语义的过场白
-        skip_say = decision.action in {'ask_user', 'final_summary', 'halt'}
-        # 同时检测 say_to_user 与 instruction 高度相似（防止主C 自己重复话）
-        if decision.say_to_user and decision.instruction:
-            if _texts_too_similar(decision.say_to_user, decision.instruction):
-                skip_say = True
-        if decision.say_to_user and not skip_say:
-            self._publish_moderator_msg(decision.say_to_user, kind='message')
-
-        # 路由到下一步
-        if decision.action == 'final_summary':
-            self._handle_final_summary(meta, decision)
-            return
-
-        if decision.action == 'ask_user':
-            self._publish_moderator_msg(
-                decision.instruction or '主C 请求用户决策',
-                kind='message',
-                mentioned=['user'],
-            )
-            return
-
-        if decision.action == 'vote_request':
-            self._handle_vote_request(meta, member_agents, decision)
-            return
-
-        if decision.action == 'halt':
-            self._publish_system_notice(f'主C halt: {decision.reason}')
-            return
-
-        # 默认 route
-        self._handle_route(meta, member_agents, decision)
+    # 已删除：_schedule_next_turn（v1.0-1.2 主C-as-dispatcher 调度）— v1.3 由
+    # _handle_classify + 5 个 phase handler 取代之。需要回看：git checkout v1.2.0
 
     def _resolve_members(self, meta: ChatMeta) -> List[AgentInstance]:
         agents = []
@@ -508,35 +919,8 @@ class ChatSessionRunner:
                 agents.append(a)
         return agents
 
-    def _handle_route(self, meta: ChatMeta, members: List[AgentInstance], decision) -> None:
-        target_id = decision.next_speaker.strip()
-        if target_id == 'user':
-            self._publish_moderator_msg(
-                decision.instruction or '主C 请你发言',
-                kind='message',
-                mentioned=['user'],
-            )
-            return
-
-        agent = next((a for a in members if a.id == target_id), None)
-        if agent is None:
-            # 主C 选了不存在的 agent，退化为 ask_user
-            self._publish_moderator_msg(
-                f'主C 想让 agent {target_id} 发言，但 ta 不在群里。{self._user_info.nickname}，请指示。',
-                kind='message',
-                mentioned=['user'],
-            )
-            return
-
-        # 先发一条主C 的"@agent ..." 消息（让用户在 UI 看到调度）
-        moderator_routing_msg = self._publish_moderator_msg(
-            decision.instruction or f'@{agent.name} 请发言',
-            kind='message',
-            mentioned=[agent.id],
-        )
-
-        # 让目标 agent 真发言（流式）
-        self._stream_agent_response(agent, decision, members, meta)
+    # 已删除：_handle_route（v1.0-1.2 主C-as-dispatcher 单 agent 串行 routing）— v1.3 直接
+    # 用 _stream_agent_response 通过 _handle_relay 完成"用户 @ 单专家"的旁路。
 
     def _stream_agent_response(self, agent: AgentInstance, decision, members: List[AgentInstance], meta: ChatMeta) -> None:
         try:
@@ -585,24 +969,16 @@ class ChatSessionRunner:
             placeholder_msg.id = saved.id  # 持久化后的 id
             # finalize
             self._publish_message_event(placeholder_msg, finalized=True)
-            # 重复检测
-            if self._repetition.add(text):
-                self._publish_system_notice('检测到讨论陷入循环，建议进入投票或换角度（主C 将处理）')
-                self._task_queue.put(('schedule',
-                    '检测到重复观点。请输出 vote_request 或 ask_user，引导讨论收敛。'))
-                return
             # 计数
-            if decision.mode == 'chat':
+            if getattr(decision, 'mode', 'chat') == 'chat':
                 self._discussion_calls += 1
-            # 被用户打断 → 不再走预设流程，让"用户刚说话"的 schedule 任务接手
+            # 被用户打断 → 不再走预设流程，让"用户刚说话"的 classify 任务接手
             if interrupted:
                 self._cancel_current.clear()
                 # _user_just_spoke 由 submit_user_message / pause 自动触发，不在这里清
                 return
-            # 自动调度下一轮：投票模式下不要 push（_handle_vote_request 会统一收尾）
-            is_vote_ballot = isinstance(decision, _VoteBallotDecision)
-            if not is_vote_ballot:
-                self._task_queue.put(('schedule', None))
+            # v1.3：_stream_agent_response 只在 _handle_relay 路径被调,relay 是用户 @ 单专家的
+            # 一次性回应,不再 auto-schedule 下一轮(有需要用户会再发消息)。
         except Exception as e:
             self._failures_per_agent[agent.id] = self._failures_per_agent.get(agent.id, 0) + 1
             self._publish_error(f'agent {agent.name} 失败: {e}', traceback.format_exc())
@@ -615,11 +991,15 @@ class ChatSessionRunner:
 
     def _build_agent_llm_context(self, agent: AgentInstance, history: List[ChatMessage],
                                  members: List[AgentInstance], meta: ChatMeta, decision) -> List[LlmMessage]:
+        # 找该 agent 的 discussion_role,传给 prompt builder 注入对抗 prompt 块
+        mb = next((m for m in meta.members if m.agent_id == agent.id), None)
+        role_tag = mb.discussion_role if mb else None
         sys_prompt = build_agent_chat_system_prompt(
             agent=agent,
             user_info=self._user_info,
             teammates=members,
             initial_topic=meta.initial_topic,
+            discussion_role=role_tag,
         )
         msgs: List[LlmMessage] = [LlmMessage('system', sys_prompt)]
         # 把 history 中的对话转成 user-role 上下文（以"群聊速记"形式）
@@ -634,45 +1014,8 @@ class ChatSessionRunner:
         msgs.append(LlmMessage('user', f'## 群聊记录\n{chat_log}\n\n## 主C 对你的指令\n{decision.instruction or "请发表你的观点"}'))
         return msgs
 
-    def _handle_vote_request(self, meta: ChatMeta, members: List[AgentInstance], decision) -> None:
-        # 主C 发起投票公告
-        prompt_text = decision.instruction or '请各位明确表态，支持哪个方案 + 一句理由。'
-        self._publish_moderator_msg(
-            prompt_text,
-            kind='vote_request',
-            mentioned=[a.id for a in members],
-        )
-        meta.vote_round += 1
-        update_chat(meta)
-        # 让所有 agent 依次投票（串行，避免乱序）
-        for agent in members:
-            ballot_decision = decision  # 复用 mode/instruction
-            try:
-                self._stream_agent_response(agent, _VoteBallotDecision(prompt_text), members, meta)
-            except Exception as e:
-                self._publish_error(f'agent {agent.name} 投票失败: {e}', traceback.format_exc())
-        # 投票收完，让主C 自己出最终汇总
-        self._task_queue.put(('schedule', '所有 agent 已投票完毕。请基于上方投票内容，输出 final_summary（少数服从多数；平票则 ask_user）。'))
-
-    def _handle_final_summary(self, meta: ChatMeta, decision) -> None:
-        summary_text = decision.instruction or '（主C 未给出汇总内容）'
-        msg = ChatMessage(
-            id='', chat_id=self.chat_id, role='moderator',
-            sender_id=MODERATOR_ID, sender_name=get_moderator_name(),
-            mentioned=['user'],
-            text=summary_text,
-            kind='final_summary',
-            timestamp=time.time(),
-        )
-        msg = append_message(self.chat_id, msg)
-        meta.final_summary = summary_text
-        meta.status = 'active'  # 不解散，等用户决定（采纳/推翻/解散）
-        update_chat(meta)
-        self._publish_message_event(msg, finalized=True)
-        self._publish_event(ChatEvent(
-            type='chat_state', chat_id=self.chat_id,
-            payload={'state': 'awaiting_user_after_vote', 'final_summary': summary_text},
-        ))
+    # 已删除：_handle_vote_request 和 _handle_final_summary（v1.0-1.2 串行投票 + 主C-as-dispatcher
+    # 出汇总）— v1.3 phase_vote 改成 sealed parallel + phase_summary 直接落 ChatMessage。
 
     # ---- 发布事件 ----
 
@@ -740,14 +1083,5 @@ class ChatSessionRunner:
         return asdict(msg)
 
 
-# 简单的 _VoteBallotDecision 包装，让 _stream_agent_response 把投票当做"发言"处理
-class _VoteBallotDecision:
-    def __init__(self, instruction: str):
-        self.action = 'route'
-        self.mode = 'chat'
-        self.next_speaker = ''
-        self.speaker_name = ''
-        self.instruction = f'[投票请求] {instruction}\n请明确表态：你支持哪个方案？一句理由。'
-        self.say_to_user = ''
-        self.reason = ''
-        self.raw = ''
+# 已删除：_VoteBallotDecision（v1.0-1.2 串行投票时给 _stream_agent_response 的伪 decision 对象）
+# v1.3 投票通过 sealed_rounds.run_silent_vote_round 直接并发,不需要这个 wrapper。

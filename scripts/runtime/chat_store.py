@@ -35,6 +35,10 @@ class ChatMember:
     # 主C 这位成员的 model_override 由首席秘书设置驱动（secretary_store.model_id），
     # 不在创建群聊时单独存这里——避免两处状态不一致。
     model_override: Optional[str] = None
+    # 讨论角色（'challenger' / 'data_skeptic' / 'pragmatist' / 'outlier' / None）。
+    # 创建群聊时按 discussion_roles.assign_discussion_roles() 随机分配。
+    # 主C 永远是 None（主C 不参与对抗角色）。
+    discussion_role: Optional[str] = None
 
 
 @dataclass
@@ -84,6 +88,7 @@ def _member_from_dict(d: dict) -> ChatMember:
         is_moderator=bool(d.get('is_moderator', False)),
         avatar_filename=d.get('avatar_filename'),
         model_override=d.get('model_override') or None,
+        discussion_role=d.get('discussion_role') or None,
     )
 
 

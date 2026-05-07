@@ -284,15 +284,222 @@ def decide(
     )
 
 
+# ============================================================================
+# v1.3 决策协议:主C 不再是 dispatcher,而是 judge
+# 新接口:
+#   - classify_user_message(...): 给用户消息分类 → start_protocol / direct_answer
+#   - generate_final_summary(...): 5 阶段流水线收尾时,主C 站在用户立意上做高阶判断
+# ============================================================================
+
+
+@dataclass
+class ClassifyResult:
+    """主C 看完用户消息后的分类结果。"""
+    action: str  # 'start_protocol' | 'direct_answer'
+    direct_answer_text: str = ''  # 仅 direct_answer 时有值
+    reason: str = ''
+    raw: str = ''
+
+
+def _build_classify_prompt(
+    *, user_info: UserInfo, members: List[AgentInstance],
+    initial_topic: str, history: List[ChatMessage], user_message: str,
+) -> List[LlmMessage]:
+    moderator_name = get_moderator_name()
+    members_str = '、'.join([f'{a.name}' for a in members])
+    sys = f'''你是"{moderator_name}",这场群聊的主C —— **立意在所有专家之上的决策者**,代替用户主持会议。
+群里有这些专家:{members_str}。最初议题:{initial_topic}
+
+你不是 dispatcher,不会指派单个专家依次发言。
+当用户消息进来时,你只需要做一个"分类决策":这条消息是不是值得动用全部专家走完整决策协议。
+
+可选 action:
+
+1. start_protocol — 用户提出了**值得多专家集体决策的议题**
+   适用:新方案/方向选择/产品决策/技术评估/复杂规划/任何"应该听多人声音"的问题
+   **触发后系统会自动跑 5 阶段沉默并发流水线**(抛方案 → 交叉分析 → 沉默投票 → 你做唱票 → 你 @用户),
+   你不需要管中间流程。
+
+2. direct_answer — 用户的消息适合你以"用户代理"身份**直接回答**,不动用专家
+   适用:闲聊/感谢/流程性问题/对刚才讨论的简短追问/确认状态
+   你需要给出一段直接回应用户的话(direct_answer_text 字段)。
+
+判定原则:
+- 如果用户的消息是"应该让 N 个专家从不同角度想这件事"那就 start_protocol
+- 如果用户的消息只是日常对话或简短确认,你可以代他们回答的就 direct_answer
+- 不确定时默认 start_protocol(让多视角介入比缺席更好)
+
+# 输出格式（**严格 JSON 单行**,不要 markdown,不要其他文字）
+
+{{"action":"start_protocol","reason":"为什么"}}
+或
+{{"action":"direct_answer","direct_answer_text":"你给用户的话","reason":"为什么"}}
+'''
+    msgs: List[LlmMessage] = [LlmMessage('system', sys)]
+    # 历史压缩:只取最近若干条,避免压垮分类 LLM
+    for m in history[-12:]:
+        if m.kind in ('final_summary', 'thought'):
+            continue
+        msgs.append(LlmMessage('user',
+            f'[{m.sender_name} | {m.kind}] {(m.text or "")[:300]}'))
+    msgs.append(LlmMessage('user',
+        f'[最新用户消息]\n{user_message}\n\n请只输出单行 JSON 决策。'))
+    return msgs
+
+
+def classify_user_message(
+    *, endpoint: AgentEndpoint, user_info: UserInfo,
+    members: List[AgentInstance], initial_topic: str,
+    history: List[ChatMessage], user_message: str,
+) -> ClassifyResult:
+    msgs = _build_classify_prompt(
+        user_info=user_info, members=members, initial_topic=initial_topic,
+        history=history, user_message=user_message,
+    )
+    raw = call_llm_blocking(endpoint, msgs, timeout=30).strip()
+    raw_clean = re.sub(r'^```(?:json)?\s*', '', raw)
+    raw_clean = re.sub(r'\s*```$', '', raw_clean).strip()
+    try:
+        obj = json.loads(raw_clean)
+    except Exception:
+        # 兜底:解析不出来按 start_protocol 走(宁可 over-trigger,不少 trigger)
+        return ClassifyResult(action='start_protocol',
+                              reason=f'JSON parse fail; defaulting. raw={raw[:200]}',
+                              raw=raw)
+    action = str(obj.get('action', 'start_protocol')).strip()
+    if action not in ('start_protocol', 'direct_answer'):
+        action = 'start_protocol'
+    return ClassifyResult(
+        action=action,
+        direct_answer_text=str(obj.get('direct_answer_text', '')).strip(),
+        reason=str(obj.get('reason', '')).strip(),
+        raw=raw,
+    )
+
+
+def generate_final_summary(
+    *, endpoint: AgentEndpoint, user_info: UserInfo,
+    members: List[AgentInstance], initial_topic: str, user_question: str,
+    proposals: list, analyses: list, votes: list, tally: dict,
+) -> str:
+    """主C 在阶段 4(唱票后)给出最终汇总 + 高阶判断 + @用户。
+
+    proposals: List[Proposal]
+    analyses: List[CrossAnalysis]
+    votes: List[Vote]
+    tally: Dict[proposer_name, count]
+    返回:一段 markdown 文本,主C 作为最终汇总消息发布。
+    """
+    moderator_name = get_moderator_name()
+    moderator_personality = get_moderator_personality()
+
+    # 打包前置数据给主C
+    prop_lines = []
+    for i, p in enumerate(proposals, 1):
+        if getattr(p, 'error', None):
+            prop_lines.append(f'{i}. {p.agent_name}: [未响应]')
+            continue
+        prop_lines.append(
+            f'{i}. **{p.agent_name}**: {p.summary} | 关键选择:{p.key_choices} | 理由:{p.rationale}'
+        )
+    analyses_lines = []
+    for a in analyses:
+        if getattr(a, 'error', None):
+            continue
+        analyses_lines.append(
+            f'- **{a.agent_name}** 偏好 → {a.preferred_proposer_name}({a.preferred_reason})'
+        )
+        for r in a.rejections:
+            analyses_lines.append(f'    否决 {r.proposer_name}: {r.reason}')
+    vote_lines = []
+    for v in votes:
+        if getattr(v, 'error', None):
+            continue
+        change_note = f' (改变: {v.change_basis})' if v.changed_from_analysis else ''
+        vote_lines.append(f'- **{v.agent_name}** → {v.voted_for_name} | {v.reason}{change_note}')
+    tally_lines = [f'- **{name}**: {count} 票' for name, count in
+                    sorted(tally.items(), key=lambda x: -x[1])]
+
+    sys = f'''你是"{moderator_name}",这场群聊的主C(性格:{moderator_personality})。
+**你不是 dispatcher,你是用户的代理决策者** —— 立意在所有专家之上,知道每个 agent 的想法,
+站在 {user_info.nickname} 的真实利益上做最终判断。
+
+刚刚跑完了完整的 5 阶段沉默并发决策协议:
+- 阶段1:每个专家独立抛方案
+- 阶段2:每个专家独立交叉分析
+- 阶段3:每个专家独立投票
+- 阶段4:**现在,你来做唱票 + 高阶判断 + 给用户报告**
+
+# 议题
+{initial_topic}
+
+# 用户的最新消息
+{user_question}
+
+# 全部独立方案
+{chr(10).join(prop_lines)}
+
+# 全部独立交叉分析
+{chr(10).join(analyses_lines)}
+
+# 全部独立投票
+{chr(10).join(vote_lines)}
+
+# 票数
+{chr(10).join(tally_lines)}
+
+# 你现在的任务
+
+输出一段结构化的最终汇总,**重点不是"票数最高就是答案"**,而是要站在用户立意上做高阶判断。
+按下面 markdown 模板严格输出(**不要**包在代码块里):
+
+## 决策结果
+
+**得票最高方案**: <谁的方案>
+**票数分布**: <X:Y:Z>
+
+## 我的判断
+
+(从{user_info.nickname}的真实诉求看,这个投票结果是否符合用户预期?
+如果有争议、平票、或显著的少数派 holdout,要明确指出。
+如果你认为得票最高的方案可能不是最优解,直说,**别捧着投票结果走**。
+这是你作为主C 的核心价值 —— 不是统计员,是判官。)
+
+## 给用户的建议
+
+@{user_info.nickname}: <一句话明确建议:推荐采纳 X / 我有保留意见,建议... / 这里两难,你拍板>
+
+## 关键分歧 / 少数派意见
+
+(列出投票中"未被多数选上但论据成立"的方案,以及其支持者。
+让用户看到完整的判断地形,不只是"赢家"。)
+
+# 重要约束
+- 严格按上述 markdown 输出,不要其他多余文字
+- 不要包在代码块里
+- "我的判断"部分要敢说真话,即便跟得票最高方案对着干
+'''
+    msgs: List[LlmMessage] = [
+        LlmMessage('system', sys),
+        LlmMessage('user', '请输出你的最终汇总。'),
+    ]
+    return call_llm_blocking(endpoint, msgs, timeout=90).strip()
+
+
 def build_agent_chat_system_prompt(
     *,
     agent: AgentInstance,
     user_info: UserInfo,
     teammates: List[AgentInstance],
     initial_topic: str,
+    discussion_role: Optional[str] = None,
 ) -> str:
-    """普通 agent 在群聊里的 system prompt（注入"群聊纪律"）。"""
+    """普通 agent 在群聊里的 system prompt（注入"群聊纪律"+ 可选的对抗角色）。"""
     teammates_str = '、'.join([f'{a.name}({a.id})' for a in teammates if a.id != agent.id])
+    # 对抗角色注入：silent_round=False（这里是常规讨论轮）
+    from .discussion_roles import role_prompt_block
+    role_block = role_prompt_block(discussion_role, silent_round=False)
+    role_section = f'\n\n{role_block}\n' if role_block else ''
     return f'''你是 {agent.name}。
 
 【你的人设】
@@ -300,7 +507,7 @@ def build_agent_chat_system_prompt(
 
 【当前情景】
 你正在多 Agent 群聊中。群里成员：{teammates_str}（专家们）+ 主C（主持人）+ {user_info.nickname}（用户）。
-群聊任务：{initial_topic}
+群聊任务：{initial_topic}{role_section}
 
 【群聊纪律 — 必须严格遵守】
 - 主C 是唯一的协调者，刚刚 @ 了你。请直接回应当前请求。
@@ -309,4 +516,6 @@ def build_agent_chat_system_prompt(
 - 当主C 发起投票（vote_request）时：明确表态支持哪个方案 + 一句理由。
 - 不要试图取代主C 的角色（不要决定下一个发言者）。
 - 用 {user_info.nickname} 称呼用户。
+- 如果你被指派了对抗角色（看上方），那个角色的要求**比"协作"优先级更高**——
+  唱反调、给数据、泼冷水、提异路是你这场会议的本职；不要怕显得不和谐。
 '''

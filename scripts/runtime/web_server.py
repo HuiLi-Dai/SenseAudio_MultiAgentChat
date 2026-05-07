@@ -51,6 +51,9 @@ from .chat_store import (
     create_chat, delete_chat, get_chat,
     list_chats, list_messages, set_member_model, update_chat,
 )
+from .discussion_roles import (
+    assign_discussion_roles, role_to_public_dict,
+)
 from .model_registry import (
     DEFAULT_MODERATOR_MODEL, MODELS, assign_models_round_robin,
     get_model, is_known as is_known_model,
@@ -332,6 +335,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         len(expert_ids),
                         exclude_first_family='senseaudio',  # 主C 已经是 senseaudio,第一个专家避开同家族
                     )
+                # 对抗角色按群规模随机分配 1-3 个 challenger / data_skeptic / outlier
+                role_pool = assign_discussion_roles(len(expert_ids))
                 for idx, aid in enumerate(expert_ids):
                     explicit = member_models.get(aid)
                     if explicit:
@@ -354,6 +359,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         name=all_agents[aid].name,
                         avatar_filename=all_agents[aid].avatar_filename,
                         model_override=chosen,
+                        discussion_role=role_pool[idx] if idx < len(role_pool) else None,
                     ))
                 if len(members) < 2:
                     _json_response(self, 400, {'error': '没有有效 agent'})
@@ -501,6 +507,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             'family': info.family if info else None,
             'badge': info.badge if info else None,
         } if info else None
+        # 对抗角色的 badge / 名称 / 描述也带上,前端 chip 上画小标
+        d['role_info'] = role_to_public_dict(m.discussion_role)
         return d
 
     def _msg_to_dict(self, m: ChatMessage) -> dict:
