@@ -1,0 +1,43 @@
+name: SenseAudio_MultiAgentChat
+version: 1.0.3
+description: >
+  多 Agent 群聊与共识决策 skill。让用户从自己的 AudioClaw agent 实例中
+  召集若干 agent 入群，由内置主C 协调讨论、单轮投票收口，形成最终推荐方案。
+  支持 Web UI（浏览器打开）+ 后台 daemon 形态。
+
+author: SenseTime
+license: MIT
+
+entrypoint: bash skill_entry.sh start
+
+prerequisites:
+  - command: python3
+    min_version: "3.9"
+    note: "skill 安装时会创建独立的 .venv 虚拟环境，所有依赖隔离"
+
+python_dependencies:
+  managed_by: install.sh
+  isolated_venv: .venv
+  requirements_file: requirements.txt
+  packages:
+    - PyYAML
+
+install:
+  script: install.sh
+  verify: bash run.sh doctor
+
+invocation:
+  trigger_phrases:
+    - "启动多 Agent 群聊"
+    - "agent 群聊"
+    - "多 agent 协作"
+    - "multi agent chat"
+    - "团队讨论"
+
+tags:
+  - multi-agent
+  - chat
+  - consensus
+  - voting
+  - openai-compat
+  - senseaudio

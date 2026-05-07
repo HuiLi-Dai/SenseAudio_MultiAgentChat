@@ -1,0 +1,266 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>SenseAudio · 智囊团</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div id="app">
+    <!-- 左栏：聊天列表 -->
+    <aside class="sidebar">
+      <header class="sidebar-header">
+        <div class="brand">
+          <div class="brand-logo">智</div>
+          <div class="brand-text">
+            <div class="brand-title">智囊团</div>
+            <div class="brand-sub">SenseAudio</div>
+          </div>
+        </div>
+        <button id="btn-new-chat" class="btn-primary btn-new-chat">+ 新建会话</button>
+      </header>
+
+      <div class="sidebar-section-label">会话</div>
+      <ul id="chat-list" class="chat-list"></ul>
+
+      <div class="sidebar-footer">
+        <div class="user-card" id="user-card">
+          <div class="user-avatar" id="user-avatar">大</div>
+          <div class="user-meta">
+            <div class="user-name" id="user-name">…</div>
+            <div class="user-sub" id="user-sub">已就绪</div>
+          </div>
+          <button id="btn-settings" class="icon-btn user-settings" aria-label="首席秘书设置" data-tip="首席秘书设置（编辑名字 / 头像 / 性格）">⚙</button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- 左右分隔条（可拖拽改变左栏宽度） -->
+    <div id="splitter-sidebar" class="splitter splitter-v" title="拖拽调整左栏宽度"></div>
+
+    <!-- 右栏：当前对话 -->
+    <main class="main">
+      <header id="chat-header" class="chat-header empty">
+        <div class="placeholder">未选中群聊</div>
+      </header>
+
+      <section id="messages" class="messages empty">
+        <div class="empty-tip">
+          <div>👈 选择左侧群聊，或</div>
+          <div><button id="btn-new-chat-2" class="btn-primary">新建一场群聊</button></div>
+        </div>
+      </section>
+
+      <!-- 输入框上方的水平分隔条（可拖拽改变输入框高度） -->
+      <div id="splitter-composer" class="splitter splitter-h" title="拖拽调整输入区高度"></div>
+
+      <footer id="composer" class="composer hidden">
+        <div id="attach-preview" class="attach-preview"></div>
+        <div id="mention-dropdown" class="mention-dropdown hidden"></div>
+        <div class="composer-row">
+          <textarea id="input" placeholder="说点什么... (回车发送 / Shift+Enter 换行 / @ 提及 / 粘贴贴图)" rows="2"></textarea>
+          <div class="composer-actions">
+            <button id="btn-toggle-thoughts" class="icon-btn toggle-btn" aria-label="显示/隐藏主C思考过程" data-tip="显示主C路由思考（已关闭）" aria-pressed="false">🧠</button>
+            <label class="icon-btn" aria-label="上传图片或文本文件" data-tip="上传图片或文本文件（拖入也行）">
+              📎
+              <input type="file" id="file-input" multiple accept="image/*,.txt,.md,.json,.csv">
+            </label>
+            <button id="btn-send" class="btn-primary">发送</button>
+          </div>
+        </div>
+      </footer>
+    </main>
+  </div>
+
+  <!-- 新建群聊弹窗 -->
+  <div id="modal-new-chat" class="modal hidden">
+    <div class="modal-card">
+      <header class="modal-header">
+        <div class="title">起一场群聊</div>
+        <button class="icon-btn close-modal">✕</button>
+      </header>
+      <div class="modal-body">
+        <div class="form-row">
+          <label>群聊名（可选）</label>
+          <input id="new-chat-name" type="text" placeholder="留空将自动命名">
+        </div>
+        <div class="form-row">
+          <label>初始议题（可选，群里会以你的第一条消息发出）</label>
+          <textarea id="new-chat-topic" rows="3" placeholder="例如：帮我评估 product roadmap 的优先级"></textarea>
+        </div>
+        <div class="form-row two-col">
+          <div>
+            <label>可用 Agent（点击加入 →）</label>
+            <ul id="available-agents" class="agent-pool"></ul>
+          </div>
+          <div>
+            <label>已加入 Agent <span id="selected-count" class="muted">(0)</span></label>
+            <ul id="selected-agents" class="agent-pool"></ul>
+            <div class="hint muted">主C 会自动加入，无需选择</div>
+          </div>
+        </div>
+      </div>
+      <footer class="modal-footer">
+        <button class="btn-secondary close-modal">取消</button>
+        <button id="btn-create-chat" class="btn-primary">创建并开始</button>
+      </footer>
+    </div>
+  </div>
+
+  <!-- 邀请新 agent 弹窗 -->
+  <div id="modal-invite" class="modal hidden">
+    <div class="modal-card small">
+      <header class="modal-header">
+        <div class="title">邀请新 Agent 加入</div>
+        <button class="icon-btn close-modal">✕</button>
+      </header>
+      <div class="modal-body">
+        <ul id="invite-pool" class="agent-pool"></ul>
+      </div>
+    </div>
+  </div>
+
+  <!-- onboarding：首席秘书引导 -->
+  <div id="modal-onboarding" class="modal hidden onboarding">
+    <div class="modal-card onboarding-card">
+      <header class="modal-header onboarding-header">
+        <div>
+          <div class="onboarding-step-tag">Welcome · 首次启动</div>
+          <div class="onboarding-title">认识你的首席秘书</div>
+        </div>
+        <div id="onboarding-progress" class="onboarding-progress">
+          <span class="dot active"></span><span class="dot"></span><span class="dot"></span>
+        </div>
+      </header>
+      <div class="modal-body onboarding-body">
+        <!-- Step 1: 介绍 -->
+        <section class="onboarding-step active" data-step="1">
+          <div class="onboarding-illust">📋</div>
+          <h2>每场群聊都需要一位"项目主理人"</h2>
+          <p class="onboarding-lead">
+            首席秘书是 skill 内置的群聊主持人。Ta 不是普通 agent，而是承担"项目管理"职责的协调者：
+          </p>
+          <ul id="role-bullets" class="role-bullets">
+            <!-- 动态填充 -->
+          </ul>
+          <p class="onboarding-hint">下一步，给 ta 起一个名字与人设。</p>
+        </section>
+
+        <!-- Step 2: 配置 -->
+        <section class="onboarding-step" data-step="2">
+          <h2>定制你的首席秘书</h2>
+
+          <div class="form-row avatar-row">
+            <label>头像（可选）</label>
+            <div class="avatar-uploader">
+              <div id="ob-avatar-preview" class="avatar-preview"><span class="ph">智</span></div>
+              <div class="avatar-actions">
+                <label class="btn-secondary">
+                  上传图片
+                  <input id="ob-avatar-input" type="file" accept="image/png,image/jpeg,image/gif,image/webp" style="display:none">
+                </label>
+                <button id="ob-avatar-clear" class="btn-secondary hidden" type="button">移除</button>
+              </div>
+            </div>
+            <div class="form-hint">不上传则用名字首字 + 渐变作为头像</div>
+          </div>
+
+          <div class="form-row">
+            <label>名字</label>
+            <div class="input-prefix-wrap">
+              <span class="input-prefix">首席秘书-</span>
+              <input id="ob-name" type="text" maxlength="16" placeholder="例如：智清">
+            </div>
+            <div id="ob-name-conflict" class="form-warn hidden"></div>
+          </div>
+
+          <div class="form-row">
+            <label>性别</label>
+            <div class="seg-control">
+              <label><input type="radio" name="ob-gender" value="female"><span>女</span></label>
+              <label><input type="radio" name="ob-gender" value="male"><span>男</span></label>
+              <label><input type="radio" name="ob-gender" value="neutral" checked><span>中性</span></label>
+            </div>
+          </div>
+
+          <div class="form-row">
+            <label>性格 / 工作风格</label>
+            <textarea id="ob-personality" rows="4"
+              placeholder="一段描述 ta 的工作风格（中文/英文均可）"></textarea>
+            <div class="form-hint">用一段话描述 ta 在群里如何决策、推进、把控。</div>
+          </div>
+        </section>
+
+        <!-- Step 3: 完成 -->
+        <section class="onboarding-step" data-step="3">
+          <div class="onboarding-illust">✓</div>
+          <h2>就绪</h2>
+          <p class="onboarding-lead">
+            <span id="ob-final-name" class="hl"></span> 已就位，随时可以加入群聊。
+          </p>
+          <p class="onboarding-hint">
+            后续启动 skill 不会再次询问。要修改人设，点左下角 ⚙ 进入设置。
+          </p>
+        </section>
+      </div>
+
+      <footer class="modal-footer onboarding-footer">
+        <button id="ob-back" class="btn-secondary hidden">上一步</button>
+        <button id="ob-next" class="btn-primary">开始定制 →</button>
+      </footer>
+    </div>
+  </div>
+
+  <!-- 设置：编辑首席秘书 -->
+  <div id="modal-settings" class="modal hidden">
+    <div class="modal-card">
+      <header class="modal-header">
+        <div class="title">首席秘书设置</div>
+        <button class="icon-btn close-modal">✕</button>
+      </header>
+      <div class="modal-body">
+        <div class="form-row avatar-row">
+          <label>头像</label>
+          <div class="avatar-uploader">
+            <div id="set-avatar-preview" class="avatar-preview"><span class="ph">主</span></div>
+            <div class="avatar-actions">
+              <label class="btn-secondary">
+                上传图片
+                <input id="set-avatar-input" type="file" accept="image/png,image/jpeg,image/gif,image/webp" style="display:none">
+              </label>
+              <button id="set-avatar-clear" class="btn-secondary hidden" type="button">移除</button>
+            </div>
+          </div>
+        </div>
+        <div class="form-row">
+          <label>名字</label>
+          <div class="input-prefix-wrap">
+            <span class="input-prefix">首席秘书-</span>
+            <input id="set-name" type="text" maxlength="16">
+          </div>
+          <div id="set-name-conflict" class="form-warn hidden"></div>
+        </div>
+        <div class="form-row">
+          <label>性别</label>
+          <div class="seg-control">
+            <label><input type="radio" name="set-gender" value="female"><span>女</span></label>
+            <label><input type="radio" name="set-gender" value="male"><span>男</span></label>
+            <label><input type="radio" name="set-gender" value="neutral"><span>中性</span></label>
+          </div>
+        </div>
+        <div class="form-row">
+          <label>性格 / 工作风格</label>
+          <textarea id="set-personality" rows="4"></textarea>
+        </div>
+      </div>
+      <footer class="modal-footer">
+        <button class="btn-secondary close-modal">取消</button>
+        <button id="btn-save-settings" class="btn-primary">保存</button>
+      </footer>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

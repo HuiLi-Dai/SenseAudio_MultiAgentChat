@@ -1,0 +1,23 @@
+{
+  "name": "senseaudio_multi_agent_chat",
+  "description": "多 Agent 群聊与共识决策 skill。在屏幕右下角弹出一个悬浮启动按钮，点击即在浏览器打开群聊 Web UI；用户从自己的 AudioClaw agent 实例中召集若干 agent 入群，由用户配置的'首席秘书'协调讨论、单轮投票收口、出最终推荐方案。",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "action": {
+        "type": "string",
+        "enum": ["start", "stop", "open", "status", "logs"],
+        "default": "start",
+        "description": "start：启动悬浮按钮（默认）；stop：停止全部；open：直接打开 Web UI；status：查看状态；logs：查看日志"
+      }
+    },
+    "required": []
+  },
+  "execution": {
+    "type": "subprocess",
+    "command": ["bash", "skill_entry.sh", "${action}"],
+    "working_dir": ".",
+    "timeout_seconds": 180,
+    "_note": "skill_entry.sh 是统一入口。首次调用会自动跑 install.sh（建独立 venv + 装依赖，约 30-60s），所以 timeout 给到 180s。之后调用都是 fire-and-forget 秒级返回。"
+  }
+}

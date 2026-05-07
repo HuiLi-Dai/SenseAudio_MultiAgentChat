@@ -1,0 +1,134 @@
+#!/usr/bin/env bash
+# Daemon 控制脚本：fire-and-forget 启动后台服务，避开 Claw 60s subprocess 超时。
+set -e
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$SCRIPT_DIR"
+
+VENV_PY="$SCRIPT_DIR/.venv/bin/python3"
+LOG_DIR="$SCRIPT_DIR/logs"
+LOG_FILE="$LOG_DIR/runtime.log"
+PID_FILE="$LOG_DIR/runtime.pid"
+PORT_FILE="$LOG_DIR/web.port"
+
+mkdir -p "$LOG_DIR"
+
+is_running() {
+    [ -f "$PID_FILE" ] || return 1
+    local pid
+    pid=$(cat "$PID_FILE" 2>/dev/null || echo "")
+    [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null
+}
+
+cmd="${1:-start}"
+shift || true
+
+case "$cmd" in
+    start)
+        [ -x "$VENV_PY" ] || { echo "[run_daemon] venv 缺失，先 bash install.sh" >&2; exit 1; }
+        if is_running; then
+            pid=$(cat "$PID_FILE")
+            echo "[run_daemon] 已经在运行 (PID=$pid)"
+            if [ -f "$PORT_FILE" ]; then
+                port=$(cat "$PORT_FILE")
+                echo "[run_daemon] Web UI: http://127.0.0.1:$port"
+            fi
+            exit 0
+        fi
+        nohup "$VENV_PY" "$SCRIPT_DIR/scripts/agent_chat.py" serve "$@" \
+            >"$LOG_FILE" 2>&1 &
+        bg_pid=$!
+        echo "$bg_pid" > "$PID_FILE"
+        disown "$bg_pid" 2>/dev/null || true
+        sleep 0.8
+        if kill -0 "$bg_pid" 2>/dev/null; then
+            echo "[run_daemon] 已启动 (PID=$bg_pid)"
+            sleep 0.5
+            if [ -f "$PORT_FILE" ]; then
+                port=$(cat "$PORT_FILE")
+                echo "[run_daemon] Web UI: http://127.0.0.1:$port"
+                # macOS 下尝试自动打开浏览器
+                if [ "$(uname)" = "Darwin" ]; then
+                    open "http://127.0.0.1:$port" 2>/dev/null || true
+                fi
+            fi
+            echo "[run_daemon] 日志: $LOG_FILE"
+            echo "[run_daemon] 停止: bash run_daemon.sh stop"
+        else
+            echo "[run_daemon][error] 启动后立刻退出，最近 30 行日志:" >&2
+            tail -n 30 "$LOG_FILE" >&2
+            rm -f "$PID_FILE"
+            exit 1
+        fi
+        ;;
+
+    stop)
+        if ! is_running; then
+            echo "[run_daemon] 未运行"
+            rm -f "$PID_FILE" "$PORT_FILE"
+            exit 0
+        fi
+        pid=$(cat "$PID_FILE")
+        echo "[run_daemon] 停止 PID=$pid"
+        kill "$pid" 2>/dev/null || true
+        for i in 1 2 3 4 5; do
+            kill -0 "$pid" 2>/dev/null || break
+            sleep 0.3
+        done
+        if kill -0 "$pid" 2>/dev/null; then
+            echo "[run_daemon] 强杀"
+            kill -9 "$pid" 2>/dev/null || true
+        fi
+        rm -f "$PID_FILE" "$PORT_FILE"
+        echo "[run_daemon] 已停止"
+        ;;
+
+    restart)
+        bash "$0" stop || true
+        sleep 0.4
+        bash "$0" start "$@"
+        ;;
+
+    status)
+        if is_running; then
+            pid=$(cat "$PID_FILE")
+            echo "[run_daemon] 运行中 PID=$pid"
+            ps -p "$pid" -o pid,stat,etime,command 2>/dev/null || true
+            if [ -f "$PORT_FILE" ]; then
+                echo "[run_daemon] Web UI: http://127.0.0.1:$(cat "$PORT_FILE")"
+            fi
+        else
+            echo "[run_daemon] 未运行"
+            rm -f "$PID_FILE" "$PORT_FILE" 2>/dev/null || true
+        fi
+        ;;
+
+    logs)
+        if [ -f "$LOG_FILE" ]; then
+            tail -n "${1:-100}" "$LOG_FILE"
+        else
+            echo "[run_daemon] 还没有日志: $LOG_FILE"
+        fi
+        ;;
+
+    open)
+        if [ -f "$PORT_FILE" ]; then
+            port=$(cat "$PORT_FILE")
+            url="http://127.0.0.1:$port"
+            echo "$url"
+            if [ "$(uname)" = "Darwin" ]; then
+                open "$url"
+            elif command -v xdg-open >/dev/null 2>&1; then
+                xdg-open "$url"
+            fi
+        else
+            echo "[run_daemon] 服务未启动" >&2
+            exit 1
+        fi
+        ;;
+
+    *)
+        echo "用法: bash run_daemon.sh {start|stop|restart|status|logs|open}" >&2
+        exit 1
+        ;;
+esac
