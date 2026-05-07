@@ -49,7 +49,11 @@ from .chat_session import (
 from .chat_store import (
     ChatMember, ChatMeta, ChatMessage,
     create_chat, delete_chat, get_chat,
-    list_chats, list_messages, update_chat,
+    list_chats, list_messages, set_member_model, update_chat,
+)
+from .model_registry import (
+    DEFAULT_MODERATOR_MODEL, MODELS, assign_models_round_robin,
+    get_model, is_known as is_known_model,
 )
 from .secretary_store import (
     detect_name_conflicts, get_default_name, get_default_personality,
@@ -166,6 +170,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 agents = [_agent_to_public_dict(a) for a in list_agent_instances()]
                 _json_response(self, 200, {'agents': agents})
                 return
+            if path == '/api/models':
+                # 给前端列出可选模型 + 默认主C 模型 + 自动分配的轮询顺序参考
+                _json_response(self, 200, {
+                    'models': [
+                        {
+                            'id': m.id, 'name': m.name, 'family': m.family,
+                            'badge': m.badge, 'description': m.description,
+                        } for m in MODELS
+                    ],
+                    'default_moderator_model': DEFAULT_MODERATOR_MODEL,
+                })
+                return
             if path == '/api/user':
                 _json_response(self, 200, get_user_info().to_dict())
                 return
@@ -244,10 +260,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
         try:
             if path == '/api/secretary':
                 body = _read_json_body(self)
+                # model_id 校验：键不在 body 里 → 不动；在但是非法值 → 拒收
+                raw_model = body.get('model_id') if 'model_id' in body else None
+                if raw_model is not None:
+                    raw_model = str(raw_model).strip()
+                    if raw_model and not is_known_model(raw_model):
+                        _json_response(self, 400, {'error': f'未知模型: {raw_model}'})
+                        return
                 sec = save_secretary(
                     name=body.get('name', ''),
                     gender=body.get('gender', 'neutral'),
                     personality=body.get('personality', ''),
+                    model_id=raw_model,
                 )
                 _json_response(self, 200, {'secretary': sec.to_dict()})
                 return
@@ -287,6 +311,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 name = body.get('name', '')
                 member_ids = body.get('member_ids', [])
                 initial_topic = body.get('initial_topic', '')
+                # 用户在创建群聊时为每个专家指定的 model（{agent_id: model_id}）。
+                # 缺省字段 / 空 / 'auto' → 走自动分配；显式 model_id → 用户手动指定
+                member_models: dict = body.get('member_models') or {}
+                auto_assign: bool = bool(body.get('auto_assign_models', True))
                 if not member_ids:
                     _json_response(self, 400, {'error': '至少需要一个 agent'})
                     return
@@ -294,13 +322,39 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 from .moderator import build_moderator_member, MODERATOR_ID
                 all_agents = {a.id: a for a in list_agent_instances()}
                 members = [build_moderator_member()]
-                for aid in member_ids:
-                    if aid in all_agents and aid != MODERATOR_ID:
-                        members.append(ChatMember(
-                            agent_id=aid,
-                            name=all_agents[aid].name,
-                            avatar_filename=all_agents[aid].avatar_filename,
-                        ))
+                # 为专家们决定模型:逐个 agent 走"显式指定 > 自动分配 > 不指定"
+                # 自动分配走 round-robin,保证家族多样性
+                expert_ids = [aid for aid in member_ids
+                              if aid in all_agents and aid != MODERATOR_ID]
+                auto_pool: list = []
+                if auto_assign:
+                    auto_pool = assign_models_round_robin(
+                        len(expert_ids),
+                        exclude_first_family='senseaudio',  # 主C 已经是 senseaudio,第一个专家避开同家族
+                    )
+                for idx, aid in enumerate(expert_ids):
+                    explicit = member_models.get(aid)
+                    if explicit:
+                        explicit = str(explicit).strip()
+                        if explicit.lower() in ('', 'auto'):
+                            explicit = ''
+                    chosen: Optional[str]
+                    if explicit:
+                        if not is_known_model(explicit):
+                            _json_response(self, 400,
+                                           {'error': f'未知模型: {explicit} (agent={aid})'})
+                            return
+                        chosen = explicit
+                    elif auto_assign and idx < len(auto_pool):
+                        chosen = auto_pool[idx]
+                    else:
+                        chosen = None  # 跟着 audioclaw 全局走
+                    members.append(ChatMember(
+                        agent_id=aid,
+                        name=all_agents[aid].name,
+                        avatar_filename=all_agents[aid].avatar_filename,
+                        model_override=chosen,
+                    ))
                 if len(members) < 2:
                     _json_response(self, 400, {'error': '没有有效 agent'})
                     return
@@ -317,6 +371,25 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 chat_id = parts[0]
                 action = parts[1] if len(parts) > 1 else ''
                 body = _read_json_body(self)
+
+                # 三段路径：/api/chats/<id>/members/<agent_id>/model — 改单个成员的模型
+                if (len(parts) == 4 and parts[1] == 'members'
+                        and parts[3] == 'model'):
+                    agent_id = parts[2]
+                    raw_model = body.get('model_id') if 'model_id' in body else None
+                    if raw_model is not None:
+                        raw_model = str(raw_model).strip()
+                        if raw_model and not is_known_model(raw_model):
+                            _json_response(self, 400,
+                                           {'error': f'未知模型: {raw_model}'})
+                            return
+                    ok = set_member_model(chat_id, agent_id, raw_model or None)
+                    if not ok:
+                        _json_response(self, 404, {'error': 'chat 或 agent 找不到'})
+                        return
+                    _json_response(self, 200, {'ok': True})
+                    return
+
                 runner = get_or_create_session(chat_id, _bus)
 
                 if action == 'messages':
@@ -339,7 +412,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     return
                 if action == 'invite':
                     aid = body.get('agent_id', '')
-                    ok = runner.invite_member(aid)
+                    model_id = body.get('model_id')
+                    if model_id:
+                        model_id = str(model_id).strip()
+                        if model_id and not is_known_model(model_id):
+                            _json_response(self, 400,
+                                           {'error': f'未知模型: {model_id}'})
+                            return
+                    ok = runner.invite_member(aid, model_override=(model_id or None))
                     _json_response(self, 200 if ok else 400, {'ok': ok})
                     return
                 if action == 'kick':
@@ -408,8 +488,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
             'final_summary': c.final_summary,
             'paused': c.paused,
             'is_running': is_running,
-            'members': [asdict(m) for m in c.members],
+            'members': [self._member_to_dict(m) for m in c.members],
         }
+
+    def _member_to_dict(self, m: ChatMember) -> dict:
+        d = asdict(m)
+        # 把当前生效的模型和家族标签也算出来给前端，前端不用再 join 一次
+        info = get_model(m.model_override) if m.model_override else None
+        d['model_info'] = {
+            'id': info.id if info else None,
+            'name': info.name if info else None,
+            'family': info.family if info else None,
+            'badge': info.badge if info else None,
+        } if info else None
+        return d
 
     def _msg_to_dict(self, m: ChatMessage) -> dict:
         return asdict(m)

@@ -1,5 +1,47 @@
 # Version
 
+## v1.1.0 — 2026-05-07 — 群聊每个 agent 走不同模型（破同质化）
+
+audioclaw 切模型是全局的，群里所有 agent 共用同一推理底座，结果"persona 涂鸦但同一大脑"——投票几乎不出分歧、共识只是套娃。这一版让每个 agent 在群聊维度独立路由模型，从架构上换掉同质化的根因。
+
+**新特性**
+
+- **群聊创建时给每个专家分配模型**：新建群聊弹窗顶上多了"自动分配多模型（推荐）"复选框；勾上时按 [DeepSeek-V4-Flash, Kimi-K2.6, SenseAudio-S2] 三家族 round-robin 分配（保证 8 人群里至少 3 个独立推理底座）；不勾或手动改某行就用用户指定的
+- **邀请新 agent 时也能挑模型**：邀请弹窗每行带模型下拉 + 邀请按钮
+- **主聊天每个 member chip 旁有模型徽章**：点徽章弹小 popover 实时改模型，立即生效
+- **首席秘书设置 + onboarding 加"默认模型"项**：主C 默认用 senseaudio-s2（稳定、快、品牌一致），用户可改
+
+**架构判断（提前明确，便于回顾）**
+
+- audioclaw 网关是"统一 baseUrl + 按 model 字段路由"模式：同一 token，同一 URL，body 里 `model` 不同就路到不同供应商。这是 per-agent 模型路由的工程基础，**切换模型完全不需要重启网关 / 重建连接 / 换 key**
+- staging 当前认 4 个 model：senseaudio-s2 / senseaudio-vl-1.0-260319 / deepseek-v4-flash / kimi-k2.6（其中 3 个独立家族）。生产网关支持更多模型时只需要在 model_registry.py 里加一行
+- chat 模式按 agent 路由模型；execute 模式保持走 openclaw CLI（统一 senseaudio-vl 系），保证执行能力一致——形成"讨论多元、执行收敛"的体感
+
+**实现细节**
+
+- 新文件 `scripts/runtime/model_registry.py`：可选模型清单 + 家族标签 + round-robin 分配算法
+- `bridge_discovery.AgentEndpoint` 改为 `frozen=True` 并加 `with_model(model_id)` 不可变克隆方法
+- `chat_store.ChatMember` 加 `model_override` 字段（前向兼容，老数据缺字段不炸）；新增 `set_member_model()` helper
+- `secretary_store.Secretary` 加 `model_id` + `effective_model` property（空 → 回退到 DEFAULT_MODEL = senseaudio-s2）
+- `chat_session._moderator_endpoint() / _expert_endpoint()`：调 LLM 前按角色构造合适的 endpoint，base/key 共享、model 各自分流
+- 三个 API：
+  - `GET /api/models` 列出可选模型 + 默认主C 模型
+  - `POST /api/secretary` 接受 `model_id`（含合法性校验）
+  - `POST /api/chats/<id>/members/<agent_id>/model` 改单成员 model_override
+  - `POST /api/chats` 接受 `member_models` 字典 + `auto_assign_models` 布尔
+  - `POST /api/chats/<id>/invite` 接受 `model_id`
+- `_member_to_dict` 把每个成员的 `model_info` (id/name/family/badge) 一起返回，前端不需要 join
+
+**没做的（v2 候选）**
+
+- 模型清单还是写死的常量（生产网关如果暴露 /models 列表 endpoint，可改成动态拉）
+- 没做"投票时按家族分组分析"等高级数据视图（可以基于 ChatMember.model_override 做）
+- voice 版的同步还没做（VoiceMultiAgentChat 那边也要 fork 这套改动，跟踪在隔壁项目）
+
+**回退**
+
+`git checkout v1.0.3` 立刻回到上一稳定版（main 分支保留 v1.0.3 commit）；本版工作在 `feat/per-agent-model` 分支，merge 到 main 后会打 v1.1.0 tag。
+
 ## v1.0.3 — 2026-05-06 — 悬浮球右键"退出"行为诚实化
 
 - 右键菜单项 `隐藏悬浮窗` → `退出`。原来的文案误导：实际执行 `NSApp.terminate`，进程直接结束，且 LaunchAgent 的 `KeepAlive.SuccessfulExit: false` 不会自动拉起，看起来像"隐藏了找不回来"

@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Optional
 
 
-@dataclass
+@dataclass(frozen=True)
 class AgentEndpoint:
     base_url: str
     api_key: str
@@ -24,6 +24,22 @@ class AgentEndpoint:
         if len(self.api_key) >= 16:
             return f'{self.api_key[:8]}...{self.api_key[-4:]}'
         return 'short-key'
+
+    def with_model(self, model_id: Optional[str]) -> 'AgentEndpoint':
+        """返回一个新的 endpoint，仅 model 字段被替换；base_url / api_key 共享。
+
+        per-agent 模型路由的核心：audioclaw 网关是统一 baseUrl + 按 model 字段路由，
+        所以"换模型"只是构造一个 model 不同的 endpoint，发请求时 body 里的
+        `model` 字段不一样，其它什么都不动。
+        """
+        if not model_id or model_id == self.model:
+            return self
+        return AgentEndpoint(
+            base_url=self.base_url,
+            api_key=self.api_key,
+            model=model_id,
+            source=f'{self.source} (override: {model_id})',
+        )
 
 
 class DiscoverySource:

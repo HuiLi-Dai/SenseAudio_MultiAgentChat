@@ -10,6 +10,9 @@ const state = {
   pendingAttachments: [],
   // 流式消息聚合：message_id -> { msg, textBuffer, el, contentEl }
   streamingMessages: new Map(),
+  // 模型清单：[{id, name, family, badge, description}, ...]，boot 时从 /api/models 拿
+  models: [],
+  defaultModeratorModel: 'senseaudio-s2',
 };
 
 // ================ API helpers ================
@@ -62,6 +65,7 @@ const fmtTime = (ts) => {
 async function boot() {
   await loadUser();
   await loadAgents();
+  await loadModels();
   bindEvents();
   // 检查首席秘书是否已配置；未配置则强制 onboarding
   const sec = await loadSecretary();
@@ -72,6 +76,51 @@ async function boot() {
     state.secretary = sec.secretary;
     await finishBoot();
   }
+}
+
+async function loadModels() {
+  try {
+    const r = await api.get('/api/models');
+    state.models = r.models || [];
+    state.defaultModeratorModel = r.default_moderator_model || 'senseaudio-s2';
+  } catch (e) {
+    console.warn('failed to load /api/models', e);
+    state.models = [];
+  }
+}
+
+// 渲染一个 model 下拉框。
+// opts: { value, includeAuto, includeInherit, name, onchange }
+//   value         — 当前选中的 model_id（'' / 'auto' / 真实 model id）
+//   includeAuto   — 是否带"🤖 自动分配"选项（创建群聊时用，已存在的群聊不需要）
+//   includeInherit— 是否带"跟随 audioclaw 全局"（即不指定 override）
+function renderModelSelect({ value = '', includeAuto = false, includeInherit = true,
+                             name = 'model', onchange = null } = {}) {
+  const sel = el('select', { class: 'model-select', name });
+  if (includeAuto) sel.appendChild(el('option', { value: 'auto' }, '🤖 自动分配多模型'));
+  if (includeInherit) sel.appendChild(el('option', { value: '' }, '跟随 audioclaw 全局'));
+  for (const m of state.models) {
+    const label = `${m.badge} · ${m.name}`;
+    const opt = el('option', { value: m.id, attrs: { title: m.description || '' } }, label);
+    sel.appendChild(opt);
+  }
+  sel.value = value;
+  if (onchange) sel.addEventListener('change', onchange);
+  return sel;
+}
+
+// 主C 专用 — "跟随全局"在主C 这里没意义,因为主C 默认就是 senseaudio-s2 而不是
+// audioclaw 当前模型;空值显示成"默认（SenseAudio S2）",而不是"跟随 audioclaw 全局"
+function renderSecretaryModelSelect(currentValue = '') {
+  const sel = el('select', { class: 'model-select' });
+  const defaultLabel = `默认（${state.defaultModeratorModel}）`;
+  sel.appendChild(el('option', { value: '' }, defaultLabel));
+  for (const m of state.models) {
+    sel.appendChild(el('option', { value: m.id, attrs: { title: m.description || '' } },
+      `${m.badge} · ${m.name}`));
+  }
+  sel.value = currentValue || '';
+  return sel;
 }
 
 async function finishBoot() {
@@ -177,6 +226,90 @@ function fmtChatTime(ts) {
   return `${pad(d.getMonth()+1)}/${pad(d.getDate())}`;
 }
 
+// ---- 群聊头部 member chip 的模型徽章 ----
+
+function _renderMemberModelLabel(member) {
+  // 主C：固定显示"S · SenseAudio S2"那样的家族缩写（来自秘书 effective_model）
+  if (member.is_moderator) {
+    const id = (state.secretary && state.secretary.effective_model) || state.defaultModeratorModel;
+    const m = state.models.find(x => x.id === id);
+    return m ? `${m.badge} · ${m.name}` : '主C';
+  }
+  // 专家：有 override 就显示其家族；没有就 "跟随全局"
+  if (member.model_info && member.model_info.id) {
+    return `${member.model_info.badge} · ${member.model_info.name}`;
+  }
+  return '跟随全局';
+}
+
+function openMemberModelPopover(anchor, member) {
+  // 关掉已存在的 popover
+  document.querySelectorAll('.model-popover').forEach(p => p.remove());
+
+  const isModerator = !!member.is_moderator;
+  const sel = isModerator
+    ? renderSecretaryModelSelect((state.secretary && state.secretary.model_id) || '')
+    : renderModelSelect({
+        value: (member.model_info && member.model_info.id) || '',
+        includeAuto: false,
+        includeInherit: true,
+      });
+
+  const note = isModerator
+    ? '主C 模型在「左下角设置」里改更省事，这里只快速覆盖一次。'
+    : '改完立即生效，下一轮该 agent 就用新模型。';
+
+  const pop = el('div', { class: 'model-popover' },
+    el('div', { class: 'model-popover-title' },
+      isModerator ? `${member.name} · 模型` : `${member.name} · 模型`),
+    el('div', { class: 'model-popover-body' }, sel),
+    el('div', { class: 'model-popover-note' }, note),
+  );
+  document.body.appendChild(pop);
+
+  const r = anchor.getBoundingClientRect();
+  pop.style.left = `${Math.max(8, Math.min(window.innerWidth - 320, r.left))}px`;
+  pop.style.top = `${r.bottom + 6}px`;
+
+  // 点外面关闭
+  const onDocClick = (e) => {
+    if (pop.contains(e.target) || anchor.contains(e.target)) return;
+    pop.remove();
+    document.removeEventListener('mousedown', onDocClick, true);
+  };
+  document.addEventListener('mousedown', onDocClick, true);
+
+  sel.addEventListener('change', async () => {
+    const newVal = sel.value || '';
+    try {
+      if (isModerator) {
+        // 主C 走秘书 endpoint
+        await api.post('/api/secretary', { model_id: newVal,
+          name: state.secretary?.name || '',
+          gender: state.secretary?.gender || 'neutral',
+          personality: state.secretary?.personality || '' });
+        // 刷新本地秘书状态
+        const r2 = await api.get('/api/secretary');
+        state.secretary = r2.secretary;
+      } else {
+        await api.post(
+          `/api/chats/${state.activeChatId}/members/${member.agent_id}/model`,
+          { model_id: newVal },
+        );
+      }
+      // 重新拉群聊状态以反映新值
+      const chat = await api.get(`/api/chats/${state.activeChatId}`);
+      state.activeChat = chat;
+      renderChatHeader();
+    } catch (e) {
+      alert('修改模型失败：' + e.message);
+    } finally {
+      pop.remove();
+      document.removeEventListener('mousedown', onDocClick, true);
+    }
+  });
+}
+
 // ================ Render: chat header ================
 
 function renderChatHeader() {
@@ -194,6 +327,13 @@ function renderChatHeader() {
   const members = el('div', { class: 'members' });
   for (const m of c.members) {
     const chip = el('span', { class: 'member-chip' }, m.name);
+    // 模型徽章 — 主C 用 secretary 默认；专家用 model_override，没设就显示"全局"
+    const badge = el('span', {
+      class: 'member-model-badge',
+      title: '点击修改模型',
+      onclick: (e) => { e.stopPropagation(); openMemberModelPopover(chip, m); },
+    }, _renderMemberModelLabel(m));
+    chip.appendChild(badge);
     if (!m.is_moderator) {
       const x = el('span', { class: 'x', title: '踢出', onclick: () => kickAgent(m.agent_id) }, '✕');
       chip.appendChild(x);
@@ -473,33 +613,66 @@ function openNewChatModal() {
   avail.innerHTML = '';
   sel.innerHTML = '';
   $('#selected-count').textContent = '(0)';
-  const selected = new Set();
+
+  // 每个被选中的 agent 各自的 model 选择:'auto' / '' / 真实 model_id
+  // Map<agent_id, model_id_string>
+  const memberModels = new Map();
+  // "自动分配多模型"勾选状态——存在 modal 容器的 dataset 上,在 refresh 之间保留
+  const autoAssignBox = $('#new-chat-auto-assign');
+  if (autoAssignBox) {
+    autoAssignBox.checked = true;
+    autoAssignBox.onchange = () => refresh();
+  }
+
   function refresh() {
     avail.innerHTML = '';
     sel.innerHTML = '';
+    const isAuto = autoAssignBox ? autoAssignBox.checked : true;
     for (const a of state.agents) {
-      const item = el('li', {
-        onclick: () => {
-          if (selected.has(a.id)) selected.delete(a.id);
-          else selected.add(a.id);
-          refresh();
-        }
-      },
-        el('div', { class: 'name' }, a.name),
-        el('div', { class: 'vibe' }, a.vibe || a.identity_excerpt || ''),
-      );
-      if (selected.has(a.id)) sel.appendChild(item);
-      else avail.appendChild(item);
+      const isSelected = memberModels.has(a.id);
+      const onClick = () => {
+        if (isSelected) memberModels.delete(a.id);
+        else memberModels.set(a.id, isAuto ? 'auto' : '');
+        refresh();
+      };
+
+      if (isSelected) {
+        // 已选 — 一行 = 名字 + vibe + model 下拉
+        const left = el('div', { class: 'sel-agent-info', onclick: onClick },
+          el('div', { class: 'name' }, a.name),
+          el('div', { class: 'vibe' }, a.vibe || a.identity_excerpt || ''),
+        );
+        const sel_ = renderModelSelect({
+          value: memberModels.get(a.id),
+          includeAuto: isAuto,
+          includeInherit: true,
+          onchange: (e) => { memberModels.set(a.id, e.target.value); },
+        });
+        // 阻止下拉框点击冒泡到外层 (避免点 select 时取消选中)
+        sel_.addEventListener('click', (e) => e.stopPropagation());
+        const item = el('li', { class: 'sel-agent-row' },
+          left,
+          el('div', { class: 'sel-agent-model' }, sel_),
+        );
+        sel.appendChild(item);
+      } else {
+        const item = el('li', { onclick: onClick },
+          el('div', { class: 'name' }, a.name),
+          el('div', { class: 'vibe' }, a.vibe || a.identity_excerpt || ''),
+        );
+        avail.appendChild(item);
+      }
     }
-    $('#selected-count').textContent = `(${selected.size})`;
+    $('#selected-count').textContent = `(${memberModels.size})`;
   }
   refresh();
+
   const btn = $('#btn-create-chat');
   btn.disabled = false;
   btn.textContent = '创建并开始';
   btn.onclick = async () => {
-    if (btn.disabled) return; // 防抖：进行中不可重复点击
-    if (selected.size === 0) {
+    if (btn.disabled) return;
+    if (memberModels.size === 0) {
       alert('至少选 1 个 Agent');
       return;
     }
@@ -507,17 +680,26 @@ function openNewChatModal() {
     btn.textContent = '创建中...';
     const name = $('#new-chat-name').value.trim();
     const topic = $('#new-chat-topic').value.trim();
+    const isAuto = autoAssignBox ? autoAssignBox.checked : true;
+    // 把 'auto' 翻译成 后端可识别的 'auto'(后端会跑 round-robin)
+    // 空字符串 = 跟随 audioclaw 全局,不设 override
+    const member_models = {};
+    for (const [aid, mid] of memberModels.entries()) {
+      member_models[aid] = mid;  // 'auto' / '' / 真实 model_id
+    }
     try {
       const created = await api.post('/api/chats', {
         name,
-        member_ids: Array.from(selected),
+        member_ids: Array.from(memberModels.keys()),
         initial_topic: topic,
+        member_models,
+        auto_assign_models: isAuto,
       });
       closeAllModals();
       await loadChats();
       await openChat(created.id);
     } catch (e) {
-      alert('创建失败：' + e.message);
+      alert('创建失败:' + e.message);
     } finally {
       btn.disabled = false;
       btn.textContent = '创建并开始';
@@ -531,17 +713,45 @@ function openInviteModal() {
   const pool = $('#invite-pool');
   pool.innerHTML = '';
   const existing = new Set(state.activeChat.members.map(m => m.agent_id));
+  // 每个候选 agent 一行:名字 + vibe + 模型下拉 + "邀请"按钮
   for (const a of state.agents) {
     if (existing.has(a.id)) continue;
-    pool.appendChild(el('li', {
-      onclick: async () => {
-        await api.post(`/api/chats/${state.activeChatId}/invite`, { agent_id: a.id });
-        closeAllModals();
-        await openChat(state.activeChatId);
-      }
-    },
-      el('div', { class: 'name' }, a.name),
-      el('div', { class: 'vibe' }, a.vibe || a.identity_excerpt || ''),
+
+    const sel_ = renderModelSelect({
+      value: '',  // 默认跟随 audioclaw 全局
+      includeAuto: false,  // 已存在群聊,不再走自动分配
+      includeInherit: true,
+    });
+    sel_.addEventListener('click', (e) => e.stopPropagation());
+
+    const inviteBtn = el('button', {
+      class: 'btn-secondary invite-confirm-btn',
+      onclick: async (e) => {
+        e.stopPropagation();
+        inviteBtn.disabled = true;
+        inviteBtn.textContent = '加入中...';
+        try {
+          await api.post(`/api/chats/${state.activeChatId}/invite`, {
+            agent_id: a.id,
+            model_id: sel_.value || undefined,
+          });
+          closeAllModals();
+          await openChat(state.activeChatId);
+        } catch (err) {
+          alert('邀请失败:' + err.message);
+          inviteBtn.disabled = false;
+          inviteBtn.textContent = '邀请';
+        }
+      },
+    }, '邀请');
+
+    pool.appendChild(el('li', { class: 'invite-row' },
+      el('div', { class: 'invite-info' },
+        el('div', { class: 'name' }, a.name),
+        el('div', { class: 'vibe' }, a.vibe || a.identity_excerpt || ''),
+      ),
+      el('div', { class: 'invite-model' }, sel_),
+      inviteBtn,
     ));
   }
   if (pool.children.length === 0) {
@@ -988,6 +1198,12 @@ function openOnboarding(secResp) {
   // 默认值预填
   $('#ob-name').value = secResp.default_name || '智清';
   $('#ob-personality').value = secResp.default_personality || '';
+  // 主C 默认模型选择器（默认空 → 显示"默认（senseaudio-s2）"）
+  const obModelWrap = $('#ob-model-wrap');
+  if (obModelWrap) {
+    obModelWrap.innerHTML = '';
+    obModelWrap.appendChild(renderSecretaryModelSelect(''));
+  }
   $$('input[name="ob-gender"]').forEach(r => r.checked = (r.value === 'neutral'));
   $('#ob-name-conflict').classList.add('hidden');
   refreshObAvatarPreview();
@@ -1057,8 +1273,12 @@ async function onboardingNext() {
     const name = ($('#ob-name').value || '').trim();
     const gender = (document.querySelector('input[name="ob-gender"]:checked') || {}).value || 'neutral';
     const personality = ($('#ob-personality').value || '').trim();
+    const obModelSel = $('#ob-model-wrap select');
+    const obModelId = obModelSel ? obModelSel.value : '';
     try {
-      const r = await api.post('/api/secretary', { name, gender, personality });
+      const r = await api.post('/api/secretary', {
+        name, gender, personality, model_id: obModelId,
+      });
       state.secretary = r.secretary;
       // 处理头像
       if (onboardingState.pendingAvatarDataUrl) {
@@ -1093,6 +1313,12 @@ async function openSettings() {
   const g = sec.gender || 'neutral';
   $$('input[name="set-gender"]').forEach(rd => rd.checked = (rd.value === g));
   $('#set-name-conflict').classList.add('hidden');
+  // 默认模型下拉
+  const setModelWrap = $('#set-model-wrap');
+  if (setModelWrap) {
+    setModelWrap.innerHTML = '';
+    setModelWrap.appendChild(renderSecretaryModelSelect(sec.model_id || ''));
+  }
   settingsState.pendingAvatarDataUrl = null;
   settingsState.removeAvatar = false;
   settingsState.hasCurrentAvatar = !!r.has_custom_avatar;
@@ -1138,7 +1364,11 @@ async function saveSettings() {
         return;
       }
     }
-    const r = await api.post('/api/secretary', { name, gender, personality });
+    const setModelSel = $('#set-model-wrap select');
+    const setModelId = setModelSel ? setModelSel.value : '';
+    const r = await api.post('/api/secretary', {
+      name, gender, personality, model_id: setModelId,
+    });
     state.secretary = r.secretary;
     // 头像处理
     if (settingsState.pendingAvatarDataUrl) {

@@ -30,6 +30,11 @@ class ChatMember:
     name: str
     is_moderator: bool = False
     avatar_filename: Optional[str] = None
+    # per-agent 模型路由：覆盖该成员在 chat 模式下使用的 model_id。
+    # None = 用 audioclaw 当前全局模型（继承默认行为）。
+    # 主C 这位成员的 model_override 由首席秘书设置驱动（secretary_store.model_id），
+    # 不在创建群聊时单独存这里——避免两处状态不一致。
+    model_override: Optional[str] = None
 
 
 @dataclass
@@ -78,6 +83,7 @@ def _member_from_dict(d: dict) -> ChatMember:
         name=d.get('name', ''),
         is_moderator=bool(d.get('is_moderator', False)),
         avatar_filename=d.get('avatar_filename'),
+        model_override=d.get('model_override') or None,
     )
 
 
@@ -174,6 +180,28 @@ def update_chat(meta: ChatMeta) -> None:
         if not replaced:
             chats.insert(0, meta)
         _save_index(chats)
+
+
+def set_member_model(chat_id: str, agent_id: str, model_override: Optional[str]) -> bool:
+    """更新某个 chat 里某个 member 的 model_override。
+
+    返回 True 表示找到并更新；False 表示找不到。
+    传 None / 空字符串 → 清空 override，回到 audioclaw 全局默认。
+    """
+    with _lock:
+        meta = get_chat(chat_id)
+        if meta is None:
+            return False
+        hit = False
+        for m in meta.members:
+            if m.agent_id == agent_id:
+                m.model_override = model_override or None
+                hit = True
+                break
+        if not hit:
+            return False
+    update_chat(meta)
+    return True
 
 
 def delete_chat(chat_id: str) -> None:

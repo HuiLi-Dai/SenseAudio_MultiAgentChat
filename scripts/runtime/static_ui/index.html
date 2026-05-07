@@ -89,6 +89,12 @@
           <label>初始议题（可选，群里会以你的第一条消息发出）</label>
           <textarea id="new-chat-topic" rows="3" placeholder="例如：帮我评估 product roadmap 的优先级"></textarea>
         </div>
+        <div class="form-row">
+          <label class="checkbox-row">
+            <input type="checkbox" id="new-chat-auto-assign" checked>
+            <span>自动分配多模型（推荐）—— 让讨论更多元，每个专家走不同模型，避免观点同质化</span>
+          </label>
+        </div>
         <div class="form-row two-col">
           <div>
             <label>可用 Agent（点击加入 →）</label>
@@ -96,8 +102,8 @@
           </div>
           <div>
             <label>已加入 Agent <span id="selected-count" class="muted">(0)</span></label>
-            <ul id="selected-agents" class="agent-pool"></ul>
-            <div class="hint muted">主C 会自动加入，无需选择</div>
+            <ul id="selected-agents" class="agent-pool agent-pool-with-model"></ul>
+            <div class="hint muted">主C 会自动加入，无需选择 · 每位专家右侧可单独指定模型</div>
           </div>
         </div>
       </div>
@@ -190,6 +196,12 @@
               placeholder="一段描述 ta 的工作风格（中文/英文均可）"></textarea>
             <div class="form-hint">用一段话描述 ta 在群里如何决策、推进、把控。</div>
           </div>
+
+          <div class="form-row">
+            <label>默认模型</label>
+            <div id="ob-model-wrap"></div>
+            <div class="form-hint">主C 用什么模型协调讨论、出最终汇总。默认 SenseAudio S2（稳定、快、跟品牌一致）。</div>
+          </div>
         </section>
 
         <!-- Step 3: 完成 -->
@@ -252,6 +264,11 @@
         <div class="form-row">
           <label>性格 / 工作风格</label>
           <textarea id="set-personality" rows="4"></textarea>
+        </div>
+        <div class="form-row">
+          <label>默认模型</label>
+          <div id="set-model-wrap"></div>
+          <div class="form-hint">主C 用什么模型协调讨论。默认 SenseAudio S2。</div>
         </div>
       </div>
       <footer class="modal-footer">

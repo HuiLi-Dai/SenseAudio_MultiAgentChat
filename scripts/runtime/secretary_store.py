@@ -30,6 +30,10 @@ DEFAULT_PERSONALITY = (
     '擅长拆解复杂任务并合理分配，关注每个细节与风险点，'
     '善于在多方分歧中找到平衡点，不偏向任何一方，对最终交付物有高质量要求。'
 )
+# 主C 默认走 senseaudio-s2：风格稳定、响应快、跟 SenseAudio 品牌绑定。
+# 用户切 audioclaw 全局模型时主C 行为也保持稳定（避免主持人风格突变）。
+# 用户可在 onboarding / 设置里改成其它模型。
+DEFAULT_MODEL = 'senseaudio-s2'
 
 ROLE_DESCRIPTION = '''首席秘书是这场群聊的"项目主理人"，承担：
 
@@ -48,6 +52,9 @@ class Secretary:
     personality: str
     created_at: float = 0.0
     updated_at: float = 0.0
+    # 主C 调用 LLM 时使用的模型 ID。None / 空 = 用 audioclaw 全局当前模型。
+    # 老配置文件里没这个字段也不会炸（get_secretary 读 dict 时 .get 兜底）。
+    model_id: Optional[str] = None
 
     @property
     def full_name(self) -> str:
@@ -57,10 +64,16 @@ class Secretary:
     def gender_zh(self) -> str:
         return {'male': '男', 'female': '女', 'neutral': '中性'}.get(self.gender, '中性')
 
+    @property
+    def effective_model(self) -> str:
+        """实际生效的 model_id：用户配过就用配的，没配就回退 DEFAULT_MODEL。"""
+        return (self.model_id or '').strip() or DEFAULT_MODEL
+
     def to_dict(self) -> dict:
         d = asdict(self)
         d['full_name'] = self.full_name
         d['gender_zh'] = self.gender_zh
+        d['effective_model'] = self.effective_model
         return d
 
 
@@ -79,17 +92,22 @@ def get_secretary() -> Optional[Secretary]:
             personality=str(data.get('personality') or DEFAULT_PERSONALITY).strip(),
             created_at=float(data.get('created_at') or 0),
             updated_at=float(data.get('updated_at') or 0),
+            model_id=(data.get('model_id') or None),
         )
     except Exception:
         return None
 
 
-def save_secretary(name: str, gender: str, personality: str) -> Secretary:
+def save_secretary(name: str, gender: str, personality: str,
+                   model_id: Optional[str] = None) -> Secretary:
     name = (name or '').strip() or DEFAULT_NAME
     gender = (gender or DEFAULT_GENDER).strip().lower()
     if gender not in {'male', 'female', 'neutral'}:
         gender = DEFAULT_GENDER
     personality = (personality or '').strip() or DEFAULT_PERSONALITY
+    # model_id 走 lazy 校验：调用侧一般会传 model_registry 里的合法值，
+    # 这里只做"空字符串归一化为 None"。真校验留给 web_server 那层（拒收非法 ID）。
+    norm_model: Optional[str] = (model_id or '').strip() or None
 
     with _lock:
         existing = get_secretary()
@@ -100,6 +118,8 @@ def save_secretary(name: str, gender: str, personality: str) -> Secretary:
             personality=personality,
             created_at=existing.created_at if existing else now,
             updated_at=now,
+            # 没显式传 model_id 时保留原值（避免 PATCH 不带 model 的接口意外清空它）
+            model_id=norm_model if model_id is not None else (existing.model_id if existing else None),
         )
         CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
         CONFIG_PATH.write_text(

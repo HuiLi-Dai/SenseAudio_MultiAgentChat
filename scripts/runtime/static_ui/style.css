@@ -1321,3 +1321,105 @@ button { font-family: inherit; }
 ::-webkit-scrollbar-track { background: transparent; }
 ::-webkit-scrollbar-thumb { background: var(--border); border-radius: 4px; }
 ::-webkit-scrollbar-thumb:hover { background: var(--border-strong); }
+
+/* ---- per-agent model 路由（v1.1.0）---- */
+
+/* 通用 model 下拉框 */
+.model-select {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 4px 8px;
+  font-size: 12px;
+  color: var(--text);
+  cursor: pointer;
+  font-family: inherit;
+}
+.model-select:hover { border-color: var(--border-strong); }
+.model-select:focus { outline: none; border-color: var(--accent); }
+
+/* 新建群聊弹窗：已选 agent 列表行 (含模型下拉) */
+.agent-pool.agent-pool-with-model li.sel-agent-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+}
+.sel-agent-row .sel-agent-info {
+  flex: 1;
+  min-width: 0;
+  cursor: pointer;
+}
+.sel-agent-row .sel-agent-model { flex-shrink: 0; }
+.sel-agent-row .sel-agent-model .model-select { max-width: 180px; }
+
+/* 复选框行（"自动分配多模型"）*/
+.checkbox-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--accent-soft);
+  border: 1px dashed rgba(255, 87, 87, 0.35);
+  font-size: 13px;
+  color: var(--text);
+}
+.checkbox-row input[type=checkbox] { flex-shrink: 0; cursor: pointer; }
+
+/* 邀请弹窗：每行带模型下拉 + 邀请按钮 */
+.invite-row {
+  display: flex !important;
+  align-items: center;
+  gap: 10px;
+  padding: 10px;
+}
+.invite-row .invite-info { flex: 1; min-width: 0; }
+.invite-row .invite-model { flex-shrink: 0; }
+.invite-row .invite-model .model-select { max-width: 180px; }
+.invite-confirm-btn { flex-shrink: 0; padding: 6px 14px; }
+
+/* 主聊天 header 的 member chip 模型徽章 */
+.member-chip .member-model-badge {
+  margin-left: 6px;
+  padding: 1px 6px;
+  background: var(--bg-elev-2);
+  color: var(--text-muted);
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.15s;
+  user-select: none;
+}
+.member-chip .member-model-badge:hover {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+/* 点 chip 模型徽章后弹出的 popover */
+.model-popover {
+  position: fixed;
+  z-index: 1000;
+  background: var(--bg);
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  padding: 12px;
+  box-shadow: var(--shadow-lg);
+  min-width: 240px;
+  max-width: 320px;
+}
+.model-popover-title {
+  font-size: 13px;
+  font-weight: 600;
+  margin-bottom: 8px;
+  color: var(--text);
+}
+.model-popover-body { margin-bottom: 8px; }
+.model-popover-body .model-select { width: 100%; padding: 6px 10px; }
+.model-popover-note {
+  font-size: 11px;
+  color: var(--text-muted);
+  line-height: 1.4;
+}

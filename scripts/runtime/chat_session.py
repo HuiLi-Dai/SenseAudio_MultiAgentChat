@@ -271,7 +271,7 @@ class ChatSessionRunner:
         notice = append_message(self.chat_id, notice)
         self._publish_message_event(notice, finalized=True)
 
-    def invite_member(self, agent_id: str) -> bool:
+    def invite_member(self, agent_id: str, model_override: Optional[str] = None) -> bool:
         meta = get_chat(self.chat_id)
         if not meta:
             return False
@@ -283,6 +283,7 @@ class ChatSessionRunner:
         meta.members.append(ChatMember(
             agent_id=agent.id, name=agent.name,
             avatar_filename=agent.avatar_filename,
+            model_override=model_override or None,
         ))
         update_chat(meta)
         notice = ChatMessage(
@@ -364,6 +365,23 @@ class ChatSessionRunner:
         self._endpoint = ep
         return ep
 
+    def _moderator_endpoint(self) -> AgentEndpoint:
+        """主C 调 LLM 用的 endpoint：base / api_key 跟全局共享，model 走首席秘书设置。"""
+        from .secretary_store import get_secretary, DEFAULT_MODEL
+        ep = self._ensure_endpoint()
+        sec = get_secretary()
+        target_model = (sec.effective_model if sec else DEFAULT_MODEL)
+        return ep.with_model(target_model)
+
+    def _expert_endpoint(self, agent_id: str, meta: ChatMeta) -> AgentEndpoint:
+        """专家 agent 调 LLM 用的 endpoint：model 走该成员的 model_override；
+        没设就回退到 audioclaw 全局 endpoint.model。"""
+        ep = self._ensure_endpoint()
+        member = next((m for m in meta.members if m.agent_id == agent_id), None)
+        if member is None or not member.model_override:
+            return ep
+        return ep.with_model(member.model_override)
+
     def _publish_thought(self, text: str) -> None:
         """主C 的思考过程（reason），作为可隐藏的 thought 消息推送."""
         if not text or not text.strip():
@@ -411,7 +429,8 @@ class ChatSessionRunner:
             # 下一次警告阈值 = 当前 + 20（"再给 20 轮"）
             self._next_warning_threshold = self._discussion_calls + DISCUSSION_LIMIT
 
-        endpoint = self._ensure_endpoint()
+        # 这里只用来确保 endpoint 可用 + 触发自动发现；具体调 LLM 时按角色分流
+        self._ensure_endpoint()
         member_agents = self._resolve_members(meta)
         history = list_messages(self.chat_id)
 
@@ -424,8 +443,10 @@ class ChatSessionRunner:
             vote_round=meta.vote_round,
         )
 
+        # 主C 用秘书设置的模型（默认 senseaudio-s2）
+        moderator_endpoint = self._moderator_endpoint()
         decision = moderator_decide(
-            endpoint=endpoint,
+            endpoint=moderator_endpoint,
             user_info=self._user_info,
             members=member_agents,
             moderator_system_prompt=moderator_prompt,
@@ -519,7 +540,9 @@ class ChatSessionRunner:
 
     def _stream_agent_response(self, agent: AgentInstance, decision, members: List[AgentInstance], meta: ChatMeta) -> None:
         try:
-            endpoint = self._ensure_endpoint()
+            # 专家 agent 走该成员自己设置的 model_override；execute 模式不受影响
+            # （host_caller 里 execute 走 openclaw CLI 是另一条 pipeline，统一用 senseaudio-vl）
+            endpoint = self._expert_endpoint(agent.id, meta)
             history_messages = list_messages(self.chat_id)
             llm_history = self._build_agent_llm_context(agent, history_messages, members, meta, decision)
 
