@@ -1,5 +1,53 @@
 # Version
 
+## v1.5.0 — 2026-05-09 — 合并 + 审查 + 修订三段式 + 去 position-lock = 真客观判断
+
+v1.3 的 5 阶段流水线骨架对，但缺两件事：
+- 阶段间没有"合并同源方案"环节，导致同一个想法被不同 agent 用不同行话说出来，系统当成多个独立方案，投票被假分散
+- cross-analysis / vote 阶段的 position-lock prompt 太刚性，agent 默认坚持自己阵营，**变成"防被说服"** —— 即使别人方案客观更好也不肯改投
+
+v1.4 加了 phase_consolidate（主C 合并），但 prompt 设计只允许 agent "选最近 cid" 作为兜底，没有真正"质疑合并"的机制。
+v1.5 把这两个根因都修了。
+
+**新协议**
+
+```
+classify → phase_proposal → phase_consolidate(v1) → phase_review →
+  ↓ (有异议) phase_consolidate_v2 →
+  ↓ (无异议或修订完) phase_analysis → phase_vote → phase_summary
+```
+
+**v1.5 核心改动**
+
+1. **新增 `phase_review` 阶段（沉默并发）**：主C 合并完，所有 agent **独立**审查这次合并是否合理，输出"接受/异议+具体诉求"的自由文本反馈
+2. **条件性 `phase_consolidate_v2`**：只在有异议时触发，主C 综合所有异议**重新合并**——拆分/重分/再合或解释驳回。每条异议的处理 + 理由都记到 `review_decisions`，对用户透明
+3. **`run_consolidate_round` v1 prompt 改保守**："宁保守不合也不要错合"——错合的代价 > 漏合
+4. **`run_cross_analysis_round` prompt 重写**：去掉"默认支持你的合并阵营"强制，明确两类偏见都要避（社交锚定 + 自我维护偏见），允许"承认别人方案更好就改投"
+5. **`run_silent_vote_round` prompt 同样去 position-lock**：基于客观最优判断,不基于阵营划线
+
+**实测效果**（拿"低成本可持续盈利项目"8 人议题重跑）
+
+- 合并保守化：v1.4 的 4 个 cid → v1.5 的 5 个 cid（不强行合）
+- 审查阶段：8 位 agent 全员接受 v1（合并合理无异议），未触发 v2
+- 投票分布：**C2 涵盖 2 位提案者却拿到 4 票** —— 至少 2 位 agent **从其他阵营改投到 C2**
+  - 这正是去 position-lock 想要的效果：基于客观判断，承认别人方案更好就改投
+  - 对比 v1.4 / v1.3 时代的"全员投自己阵营"假分歧，v1.5 真正打破了死循环
+- 主C final_summary 给出 "C2+C3 融合"建议（不止 stat 投票结果，做了真判断）
+
+**新 ChatMessage kind**
+
+- `review`（单 agent 的审查回应）+ `merge_review_panel`（汇总）
+- `consolidated_panel` 加 `extra.revision: 'initial' | 'revised'` 区分 v1/v2
+- v2 时附带 `extra.review_decisions: [{agent_name, decision, explanation}]` 让用户看到主C 怎么处理每条异议
+
+**新文件 + 改动**
+
+- `sealed_rounds.py`: `MergeReview` 数据结构 + `run_merge_review_round` + `run_consolidate_v2_round` + 重写 analysis/vote 两个 prompt
+- `chat_session.py`: 新增 `_handle_phase_review` + `_handle_phase_consolidate_v2`，串入任务链；`_render_review_panel` 渲染审查汇总；`_render_consolidated_panel` 加 v1/v2 区分
+- 前端：`renderReviewBody` / `renderMergeReviewPanelBody` 渲染审查；`renderConsolidatedPanelBody` 加 revision 标记 + review_decisions 渲染；CSS 加绿色基调（接受）/红色基调（异议）
+
+**回退**: `git checkout v1.3.0`（v1.4 没单独 tag,工作树直接覆盖到 v1.5）
+
 ## v1.3.0 — 2026-05-08 — 决策协议重写：废 dispatcher，立 judge，走 4 阶段沉默并发流水线
 
 v1.1（per-agent 模型路由）+ v1.2（silent round + adversarial roles）跑下来还是同质化严重——投票仍向多数派靠拢、主C 还在串行 routing。这版从根上重写讨论引擎：**砍掉"主C 当 dispatcher 串行点名"这条路径，改为结构化的 4 阶段沉默并发协议**。每个阶段所有 agent 独立产出、彼此不看，主C 角色变成 judge（用户代理决策者）+ 阶段切换处的汇总者。

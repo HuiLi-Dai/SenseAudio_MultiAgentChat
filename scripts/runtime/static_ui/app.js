@@ -506,16 +506,21 @@ function renderProposalBody(p) {
 
 function renderAnalysisBody(a) {
   const wrap = el('div', { class: 'initial-position' });
-  wrap.appendChild(_pField('偏好', `${a.preferred_proposer_name} — ${a.preferred_reason}`));
-  if (Array.isArray(a.rejections) && a.rejections.length) {
-    const rejWrap = el('div', { class: 'analysis-rejections' });
-    rejWrap.appendChild(el('span', { class: 'position-field-label' }, '否决：'));
+  const prefStr = a.preferred_label
+    ? `${a.preferred_cid} (${a.preferred_label}) — ${a.preferred_reason}`
+    : `${a.preferred_cid} — ${a.preferred_reason}`;
+  wrap.appendChild(_pField('偏好', prefStr));
+  if (Array.isArray(a.evaluations) && a.evaluations.length) {
+    const evalWrap = el('div', { class: 'analysis-rejections' });
+    evalWrap.appendChild(el('span', { class: 'position-field-label' }, '客观评价：'));
     const ul = el('ul', { class: 'analysis-rejection-list' });
-    for (const r of a.rejections) {
-      ul.appendChild(el('li', {}, `${r.proposer_name}：${r.reason}`));
+    for (const e of a.evaluations) {
+      const pros = (e.pros || []).join(' / ') || '(无)';
+      const cons = (e.cons || []).join(' / ') || '(无)';
+      ul.appendChild(el('li', {}, `${e.cid}：优 [${pros}] / 劣 [${cons}]`));
     }
-    rejWrap.appendChild(ul);
-    wrap.appendChild(rejWrap);
+    evalWrap.appendChild(ul);
+    wrap.appendChild(evalWrap);
   }
   return wrap;
 }
@@ -524,7 +529,10 @@ function renderVoteBallotBody(v) {
   const wrap = el('div', { class: 'initial-position' });
   const head = el('div', { class: 'vote-ballot-head' });
   head.appendChild(el('span', { class: 'vote-arrow' }, '→'));
-  head.appendChild(el('span', { class: 'vote-target' }, v.voted_for_name || '(未明确)'));
+  const label = v.voted_for_cid
+    ? `${v.voted_for_cid}${v.voted_for_label ? ' (' + v.voted_for_label + ')' : ''}`
+    : '(未明确)';
+  head.appendChild(el('span', { class: 'vote-target' }, label));
   if (v.changed_from_analysis) {
     head.appendChild(el('span', { class: 'vote-changed' }, '⟳ 改变倾向'));
   }
@@ -532,6 +540,101 @@ function renderVoteBallotBody(v) {
   wrap.appendChild(_pField('理由', v.reason));
   if (v.changed_from_analysis && v.change_basis) {
     wrap.appendChild(_pField('依据', v.change_basis));
+  }
+  return wrap;
+}
+
+// v1.4/v1.5 — consolidated_panel: 主C 合并同源方案的汇总气泡 (有 revision 标记)
+function renderConsolidatedPanelBody(extra) {
+  const consolidated = extra.consolidated || [];
+  const reasoning = extra.merge_reasoning || '';
+  const revision = extra.revision || 'initial';
+  const reviewDecisions = extra.review_decisions || [];
+  const wrap = el('div', { class: 'position-snapshot' });
+  const titleText = revision === 'revised'
+    ? `修订版 — 主C 已根据审查异议调整为 ${consolidated.length} 个共识方向`
+    : `初版 — 主C 把原始方案合并为 ${consolidated.length} 个共识方向(等待 agent 审查)`;
+  wrap.appendChild(el('div', { class: 'position-snapshot-title' }, titleText));
+  if (revision === 'revised') {
+    wrap.appendChild(el('span', { class: 'revision-badge revision-revised' }, 'v2 修订版'));
+  }
+  if (reasoning) {
+    wrap.appendChild(el('div', { class: 'consolidate-reasoning' },
+      `主C 合并思路：${reasoning}`));
+  }
+  for (const c of consolidated) {
+    const row = el('div', { class: 'position-row consolidated-row' });
+    const head = el('div', { class: 'position-head' });
+    head.appendChild(el('span', { class: 'consolidated-cid' }, c.cid));
+    head.appendChild(el('span', { class: 'position-agent' }, c.concept));
+    row.appendChild(head);
+    row.appendChild(_pField('关键选择', c.key_choices));
+    row.appendChild(_pField('理由', c.rationale));
+    row.appendChild(_pField('差异点', c.distinctive_axis));
+    const merged = (c.merged_proposer_names || []).join('、') || '(无)';
+    const mergedRow = el('div', { class: 'consolidated-merged' });
+    mergedRow.appendChild(el('span', { class: 'position-field-label' }, '涵盖原始方案：'));
+    mergedRow.appendChild(el('span', { class: 'consolidated-merged-list' }, merged));
+    row.appendChild(mergedRow);
+    wrap.appendChild(row);
+  }
+  // v2 时附带"主C 对各 agent 异议的处理"
+  if (revision === 'revised' && reviewDecisions.length) {
+    const decisionsWrap = el('div', { class: 'review-decisions' });
+    decisionsWrap.appendChild(el('div', { class: 'review-decisions-title' },
+      '主C 对异议的处理'));
+    for (const rd of reviewDecisions) {
+      const cls = (rd.decision || '').includes('采纳') ? 'rd-accepted' :
+                  (rd.decision || '').includes('驳回') ? 'rd-rejected' : 'rd-other';
+      const row = el('div', { class: `review-decision-row ${cls}` });
+      row.appendChild(el('span', { class: 'review-decision-name' }, rd.agent_name || ''));
+      row.appendChild(el('span', { class: `review-decision-tag ${cls}` }, rd.decision || ''));
+      row.appendChild(el('span', { class: 'review-decision-expl' }, rd.explanation || ''));
+      decisionsWrap.appendChild(row);
+    }
+    wrap.appendChild(decisionsWrap);
+  }
+  return wrap;
+}
+
+// v1.5 — 单个 agent 的 review 气泡
+function renderReviewBody(extra) {
+  const wrap = el('div', { class: 'initial-position' });
+  const head = el('div', { class: 'review-head' });
+  if (extra.accept) {
+    head.appendChild(el('span', { class: 'review-accept-tag' }, '✓ 接受合并'));
+  } else {
+    head.appendChild(el('span', { class: 'review-objection-tag' }, '✕ 异议'));
+  }
+  wrap.appendChild(head);
+  wrap.appendChild(_pField('反馈', extra.review_text || ''));
+  return wrap;
+}
+
+// v1.5 — 合并审查汇总气泡
+function renderMergeReviewPanelBody(reviews, objectionCount) {
+  const acceptCount = reviews.filter(r => r.accept && !r.error).length;
+  const wrap = el('div', { class: 'position-snapshot' });
+  wrap.appendChild(el('div', { class: 'position-snapshot-title' },
+    `各专家独立审查主C 的合并 — ${acceptCount} 位接受 / ${objectionCount} 位提出异议`));
+  for (const r of reviews) {
+    const row = el('div', { class: 'position-row review-row' });
+    const head = el('div', { class: 'position-head' });
+    head.appendChild(el('span', { class: 'position-agent' }, r.agent_name));
+    const rt = _renderRoleTag(r.role);
+    if (rt) head.appendChild(rt);
+    if (r.error) {
+      head.appendChild(el('span', { class: 'review-error-tag' }, '[未响应]'));
+    } else if (r.accept) {
+      head.appendChild(el('span', { class: 'review-accept-tag' }, '✓ 接受'));
+    } else {
+      head.appendChild(el('span', { class: 'review-objection-tag' }, '✕ 异议'));
+    }
+    row.appendChild(head);
+    if (r.review_text) {
+      row.appendChild(el('div', { class: 'review-text' }, r.review_text));
+    }
+    wrap.appendChild(row);
   }
   return wrap;
 }
@@ -576,10 +679,12 @@ function renderProposalPanelBody(proposals) {
   return wrap;
 }
 
-function renderAnalysisPanelBody(analyses) {
+function renderAnalysisPanelBody(analyses, consolidated) {
+  const cidLabel = {};
+  for (const c of (consolidated || [])) cidLabel[c.cid] = c.concept;
   const wrap = el('div', { class: 'position-snapshot' });
   wrap.appendChild(el('div', { class: 'position-snapshot-title' },
-    `各专家独立交叉分析（共 ${analyses.length} 位）`));
+    `各专家独立交叉分析（共 ${analyses.length} 位,基于共识方案集）`));
   for (const a of analyses) {
     const row = el('div', { class: 'position-row' });
     const head = el('div', { class: 'position-head' });
@@ -590,11 +695,15 @@ function renderAnalysisPanelBody(analyses) {
     if (a.error) {
       row.appendChild(el('div', { class: 'position-error' }, `[未响应] ${a.error}`));
     } else {
-      row.appendChild(_pField('偏好', `${a.preferred_proposer_name} — ${a.preferred_reason}`));
-      if (Array.isArray(a.rejections) && a.rejections.length) {
+      const prefLabel = cidLabel[a.preferred_cid] || a.preferred_label || '';
+      row.appendChild(_pField('偏好',
+        `${a.preferred_cid}${prefLabel ? ' (' + prefLabel + ')' : ''} — ${a.preferred_reason}`));
+      if (Array.isArray(a.evaluations) && a.evaluations.length) {
         const ul = el('ul', { class: 'analysis-rejection-list' });
-        for (const r of a.rejections) {
-          ul.appendChild(el('li', {}, `否决 ${r.proposer_name}：${r.reason}`));
+        for (const e of a.evaluations) {
+          const pros = (e.pros || []).join(' / ') || '(无)';
+          const cons = (e.cons || []).join(' / ') || '(无)';
+          ul.appendChild(el('li', {}, `${e.cid}：优 [${pros}] / 劣 [${cons}]`));
         }
         row.appendChild(ul);
       }
@@ -604,19 +713,23 @@ function renderAnalysisPanelBody(analyses) {
   return wrap;
 }
 
-function renderVotePanelBody(votes, tally) {
+function renderVotePanelBody(votes, tally, consolidated) {
+  const cidLabel = {};
+  for (const c of (consolidated || [])) cidLabel[c.cid] = c.concept;
   const wrap = el('div', { class: 'position-snapshot' });
   wrap.appendChild(el('div', { class: 'position-snapshot-title' },
-    `各专家独立投票（共 ${votes.length} 票，无相互锚定）`));
-  // 票数分布(横向条形)
+    `各专家独立投票（共 ${votes.length} 票,无相互锚定）`));
+  // 票数分布
   const tallyEntries = Object.entries(tally).sort((a, b) => b[1] - a[1]);
   const total = votes.length || 1;
   if (tallyEntries.length) {
     const tallyWrap = el('div', { class: 'vote-tally' });
-    for (const [name, count] of tallyEntries) {
+    for (const [cid, count] of tallyEntries) {
       const pct = (count / total) * 100;
       const row = el('div', { class: 'vote-tally-row' });
-      row.appendChild(el('span', { class: 'vote-tally-name' }, name));
+      const concept = cidLabel[cid] || '';
+      row.appendChild(el('span', { class: 'vote-tally-name' },
+        concept ? `${cid} (${concept})` : cid));
       const barWrap = el('div', { class: 'vote-tally-bar-wrap' });
       barWrap.appendChild(el('div', {
         class: 'vote-tally-bar',
@@ -636,7 +749,10 @@ function renderVotePanelBody(votes, tally) {
     const rt = _renderRoleTag(v.role);
     if (rt) head.appendChild(rt);
     head.appendChild(el('span', { class: 'vote-arrow' }, '→'));
-    head.appendChild(el('span', { class: 'vote-target' }, v.voted_for_name || '(未明确)'));
+    const target = v.voted_for_cid
+      ? `${v.voted_for_cid}${cidLabel[v.voted_for_cid] ? ' (' + cidLabel[v.voted_for_cid] + ')' : ''}`
+      : '(未明确)';
+    head.appendChild(el('span', { class: 'vote-target' }, target));
     if (v.changed_from_analysis) {
       head.appendChild(el('span', { class: 'vote-changed' }, '⟳ 改变倾向'));
     }
@@ -677,6 +793,9 @@ function renderMessageEl(m) {
     initial_position:  ['🤐 初始立场', 'var(--text-muted)'],
     proposal:          ['💡 方案', 'var(--text-muted)'],
     proposal_panel:    ['💡 方案汇总', 'var(--moderator)'],
+    consolidated_panel:['🧩 合并共识方案', 'var(--moderator)'],
+    review:            ['📋 合并审查', 'var(--text-muted)'],
+    merge_review_panel:['📋 审查汇总', 'var(--moderator)'],
     analysis:          ['🔬 分析', 'var(--text-muted)'],
     analysis_panel:    ['🔬 交叉分析汇总', 'var(--moderator)'],
     vote_ballot:       ['🗳 投票', 'var(--text-muted)'],
@@ -696,14 +815,20 @@ function renderMessageEl(m) {
     bubble.appendChild(renderProposalBody(m.extra));
   } else if (m.kind === 'proposal_panel' && m.extra && Array.isArray(m.extra.proposals)) {
     bubble.appendChild(renderProposalPanelBody(m.extra.proposals));
+  } else if (m.kind === 'consolidated_panel' && m.extra && Array.isArray(m.extra.consolidated)) {
+    bubble.appendChild(renderConsolidatedPanelBody(m.extra));
+  } else if (m.kind === 'review' && m.extra) {
+    bubble.appendChild(renderReviewBody(m.extra));
+  } else if (m.kind === 'merge_review_panel' && m.extra && Array.isArray(m.extra.reviews)) {
+    bubble.appendChild(renderMergeReviewPanelBody(m.extra.reviews, m.extra.objection_count || 0));
   } else if (m.kind === 'analysis' && m.extra) {
     bubble.appendChild(renderAnalysisBody(m.extra));
   } else if (m.kind === 'analysis_panel' && m.extra && Array.isArray(m.extra.analyses)) {
-    bubble.appendChild(renderAnalysisPanelBody(m.extra.analyses));
+    bubble.appendChild(renderAnalysisPanelBody(m.extra.analyses, m.extra.consolidated || []));
   } else if (m.kind === 'vote_ballot' && m.extra) {
     bubble.appendChild(renderVoteBallotBody(m.extra));
   } else if (m.kind === 'vote_panel' && m.extra && Array.isArray(m.extra.votes)) {
-    bubble.appendChild(renderVotePanelBody(m.extra.votes, m.extra.tally || {}));
+    bubble.appendChild(renderVotePanelBody(m.extra.votes, m.extra.tally || {}, m.extra.consolidated || []));
   } else {
     const content = el('span', {});
     content.innerHTML = renderMessageText(m.text || '', m.mentioned || []);

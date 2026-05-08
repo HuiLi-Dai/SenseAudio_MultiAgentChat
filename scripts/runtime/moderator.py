@@ -380,16 +380,23 @@ def classify_user_message(
 def generate_final_summary(
     *, endpoint: AgentEndpoint, user_info: UserInfo,
     members: List[AgentInstance], initial_topic: str, user_question: str,
-    proposals: list, analyses: list, votes: list, tally: dict,
+    proposals: list, consolidated: list = None, analyses: list = None,
+    votes: list = None, tally: dict = None, unanimous: bool = False,
 ) -> str:
-    """主C 在阶段 4(唱票后)给出最终汇总 + 高阶判断 + @用户。
+    """主C 在最终阶段给出汇总 + 高阶判断 + @用户。
 
-    proposals: List[Proposal]
-    analyses: List[CrossAnalysis]
-    votes: List[Vote]
-    tally: Dict[proposer_name, count]
-    返回:一段 markdown 文本,主C 作为最终汇总消息发布。
+    proposals: List[Proposal] — 各专家原始方案
+    consolidated: List[ConsolidatedProposal] — 主C 合并后的共识方案集
+    analyses: List[CrossAnalysis] — 各专家对共识方案的独立评估
+    votes: List[Vote] — 各专家投的 cid
+    tally: Dict[cid, count] — 投票计数
+    unanimous: 是否合并后只剩 1 个共识方案(全员共识,跳过 vote)
     """
+    consolidated = consolidated or []
+    analyses = analyses or []
+    votes = votes or []
+    tally = tally or {}
+
     moderator_name = get_moderator_name()
     moderator_personality = get_moderator_personality()
 
@@ -402,33 +409,57 @@ def generate_final_summary(
         prop_lines.append(
             f'{i}. **{p.agent_name}**: {p.summary} | 关键选择:{p.key_choices} | 理由:{p.rationale}'
         )
+
+    cid_lines = []
+    cid_to_concept = {}
+    for c in consolidated:
+        cid_to_concept[c.cid] = c.concept
+        merged = '、'.join(c.merged_proposer_names) or '(无)'
+        cid_lines.append(
+            f'- **{c.cid}** ({c.concept}) — 涵盖: {merged} — 差异: {c.distinctive_axis}'
+        )
+
     analyses_lines = []
     for a in analyses:
         if getattr(a, 'error', None):
             continue
+        label = cid_to_concept.get(a.preferred_cid, a.preferred_label)
         analyses_lines.append(
-            f'- **{a.agent_name}** 偏好 → {a.preferred_proposer_name}({a.preferred_reason})'
+            f'- **{a.agent_name}** 偏好 → {a.preferred_cid} ({label}): {a.preferred_reason}'
         )
-        for r in a.rejections:
-            analyses_lines.append(f'    否决 {r.proposer_name}: {r.reason}')
+
     vote_lines = []
     for v in votes:
         if getattr(v, 'error', None):
             continue
         change_note = f' (改变: {v.change_basis})' if v.changed_from_analysis else ''
-        vote_lines.append(f'- **{v.agent_name}** → {v.voted_for_name} | {v.reason}{change_note}')
-    tally_lines = [f'- **{name}**: {count} 票' for name, count in
-                    sorted(tally.items(), key=lambda x: -x[1])]
+        label = cid_to_concept.get(v.voted_for_cid, v.voted_for_label)
+        vote_lines.append(
+            f'- **{v.agent_name}** → {v.voted_for_cid} ({label}) | {v.reason}{change_note}'
+        )
+
+    tally_lines = []
+    for cid, count in sorted(tally.items(), key=lambda x: -x[1]):
+        concept = cid_to_concept.get(cid, '')
+        tally_lines.append(f'- **{cid}** ({concept}): {count} 票')
+
+    unanimous_note = ''
+    if unanimous:
+        unanimous_note = ('\n\n**注意**: 主C 在合并阶段已识别全部 agent 提出的方案为同一方向, '
+                          '系统跳过了独立投票直接进入终判。但这是"专家间共识",不等于"客观最优"——'
+                          '你需要在"我的判断"里指出:这种共识可能存在的盲点、未被考虑的方向、'
+                          '建议用户验证什么前提才算真正确认。')
 
     sys = f'''你是"{moderator_name}",这场群聊的主C(性格:{moderator_personality})。
 **你不是 dispatcher,你是用户的代理决策者** —— 立意在所有专家之上,知道每个 agent 的想法,
 站在 {user_info.nickname} 的真实利益上做最终判断。
 
-刚刚跑完了完整的 5 阶段沉默并发决策协议:
-- 阶段1:每个专家独立抛方案
-- 阶段2:每个专家独立交叉分析
-- 阶段3:每个专家独立投票
-- 阶段4:**现在,你来做唱票 + 高阶判断 + 给用户报告**
+刚刚跑完了完整的决策协议(v1.4):
+- 阶段1: 每个专家独立抛方案
+- 阶段2: 主C(你)合并同源方案为共识方案集
+- 阶段3: 每个专家独立评估每个共识方案的优劣
+- 阶段4: 每个专家独立投票
+- 阶段5: **现在,你来做唱票 + 高阶判断 + 给用户报告**{unanimous_note}
 
 # 议题
 {initial_topic}
@@ -436,17 +467,20 @@ def generate_final_summary(
 # 用户的最新消息
 {user_question}
 
-# 全部独立方案
+# 全部原始方案(N 位专家提出)
 {chr(10).join(prop_lines)}
 
-# 全部独立交叉分析
-{chr(10).join(analyses_lines)}
+# 主C 合并后的共识方案集
+{chr(10).join(cid_lines) if cid_lines else '(无)'}
 
-# 全部独立投票
-{chr(10).join(vote_lines)}
+# 各专家对共识方案的独立分析
+{chr(10).join(analyses_lines) if analyses_lines else '(无,跳过了分析阶段)'}
+
+# 各专家独立投票
+{chr(10).join(vote_lines) if vote_lines else '(无,跳过了投票阶段)'}
 
 # 票数
-{chr(10).join(tally_lines)}
+{chr(10).join(tally_lines) if tally_lines else '(无)'}
 
 # 你现在的任务
 
@@ -455,14 +489,15 @@ def generate_final_summary(
 
 ## 决策结果
 
-**得票最高方案**: <谁的方案>
-**票数分布**: <X:Y:Z>
+**得票最高方案**: <cid 和 concept,如 "C1 (海外微 SaaS)">
+**票数分布**: <cid:票数 排开>
 
 ## 我的判断
 
-(从{user_info.nickname}的真实诉求看,这个投票结果是否符合用户预期?
-如果有争议、平票、或显著的少数派 holdout,要明确指出。
-如果你认为得票最高的方案可能不是最优解,直说,**别捧着投票结果走**。
+(从 {user_info.nickname} 的真实诉求看,这个结果是否符合用户预期?
+- 如果有显著平票 / 少数派 holdout,要明确指出
+- 如果你认为得票最高的方案不是最优解,直说,**别捧着投票结果走**
+- 如果是全员共识(unanimous),要指出"共识可能掩盖的盲点"
 这是你作为主C 的核心价值 —— 不是统计员,是判官。)
 
 ## 给用户的建议
@@ -471,8 +506,8 @@ def generate_final_summary(
 
 ## 关键分歧 / 少数派意见
 
-(列出投票中"未被多数选上但论据成立"的方案,以及其支持者。
-让用户看到完整的判断地形,不只是"赢家"。)
+(列出投票中未被多数选上但论据成立的 cid,及其支持者。
+让用户看到完整的判断地形,不只是赢家。)
 
 # 重要约束
 - 严格按上述 markdown 输出,不要其他多余文字

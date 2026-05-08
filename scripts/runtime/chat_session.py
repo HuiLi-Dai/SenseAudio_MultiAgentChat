@@ -30,8 +30,11 @@ from .moderator import (
 )
 from .repetition import RepetitionDetector
 from .sealed_rounds import (
-    Proposal, CrossAnalysis, Vote, Rejection,
+    Proposal, CrossAnalysis, Vote, ProposalEvaluation,
+    ConsolidatedProposal, ConsolidationResult, MergeReview,
     run_proposal_round, run_cross_analysis_round, run_silent_vote_round,
+    run_consolidate_round, consolidation_fallback,
+    run_merge_review_round, run_consolidate_v2_round,
     tally_votes,
 )
 from .user_info import UserInfo, get_user_info
@@ -55,14 +58,15 @@ def _proposal_from_dict(d: dict) -> Proposal:
 
 
 def _analysis_from_dict(d: dict) -> CrossAnalysis:
-    rejs = [Rejection(**r) if isinstance(r, dict) else r
-            for r in d.get('rejections', [])]
+    evals = [ProposalEvaluation(**e) if isinstance(e, dict) else e
+             for e in d.get('evaluations', [])]
     return CrossAnalysis(
         agent_id=d.get('agent_id', ''), agent_name=d.get('agent_name', ''),
         role=d.get('role'),
-        preferred_proposer_name=d.get('preferred_proposer_name', ''),
+        preferred_cid=d.get('preferred_cid', ''),
+        preferred_label=d.get('preferred_label', ''),
         preferred_reason=d.get('preferred_reason', ''),
-        rejections=rejs,
+        evaluations=evals,
         raw_text=d.get('raw_text', ''),
         error=d.get('error'),
     )
@@ -72,10 +76,34 @@ def _vote_from_dict(d: dict) -> Vote:
     return Vote(
         agent_id=d.get('agent_id', ''), agent_name=d.get('agent_name', ''),
         role=d.get('role'),
-        voted_for_name=d.get('voted_for_name', ''),
+        voted_for_cid=d.get('voted_for_cid', ''),
+        voted_for_label=d.get('voted_for_label', ''),
         reason=d.get('reason', ''),
         changed_from_analysis=bool(d.get('changed_from_analysis', False)),
         change_basis=d.get('change_basis', ''),
+        raw_text=d.get('raw_text', ''),
+        error=d.get('error'),
+    )
+
+
+def _consolidated_from_dict(d: dict) -> ConsolidatedProposal:
+    return ConsolidatedProposal(
+        cid=d.get('cid', ''),
+        concept=d.get('concept', ''),
+        key_choices=d.get('key_choices', ''),
+        rationale=d.get('rationale', ''),
+        merged_proposer_names=list(d.get('merged_proposer_names') or []),
+        distinctive_axis=d.get('distinctive_axis', ''),
+    )
+
+
+def _review_from_dict(d: dict) -> MergeReview:
+    return MergeReview(
+        agent_id=d.get('agent_id', ''),
+        agent_name=d.get('agent_name', ''),
+        role=d.get('role'),
+        accept=bool(d.get('accept', True)),
+        review_text=d.get('review_text', ''),
         raw_text=d.get('raw_text', ''),
         error=d.get('error'),
     )
@@ -444,11 +472,14 @@ class ChatSessionRunner:
     # ---- 内部循环 ----
 
     def _loop(self) -> None:
-        # v1.3 协议：classify → phase_proposal → phase_analysis → phase_vote → phase_summary
+        # v1.5 协议:
+        # classify → phase_proposal → phase_consolidate (v1) → phase_review →
+        # phase_consolidate_v2 (only if 异议) → phase_analysis → phase_vote → phase_summary
         # relay 用于用户直接 @ 单个 agent 的旁路场景
         protocol_actions = {
-            'classify', 'phase_proposal', 'phase_analysis',
-            'phase_vote', 'phase_summary', 'relay',
+            'classify', 'phase_proposal',
+            'phase_consolidate', 'phase_review', 'phase_consolidate_v2',
+            'phase_analysis', 'phase_vote', 'phase_summary', 'relay',
         }
         while not self._stopping:
             try:
@@ -461,6 +492,9 @@ class ChatSessionRunner:
             handler = {
                 'classify': self._handle_classify,
                 'phase_proposal': self._handle_phase_proposal,
+                'phase_consolidate': self._handle_phase_consolidate,
+                'phase_review': self._handle_phase_review,
+                'phase_consolidate_v2': self._handle_phase_consolidate_v2,
                 'phase_analysis': self._handle_phase_analysis,
                 'phase_vote': self._handle_phase_vote,
                 'phase_summary': self._handle_phase_summary,
@@ -631,43 +665,270 @@ class ChatSessionRunner:
         self._publish_message_event(saved, finalized=True)
         self._discussion_calls += sum(1 for p in proposals if not p.error)
 
-        # 进入阶段 2
+        # 进入阶段 1.5：合并同源方案
+        self._task_queue.put(('phase_consolidate', {
+            'question': question,
+            'proposals': [p.to_dict() for p in proposals],
+        }))
+
+    # ---- phase 1.5: consolidate（合并同源方案）----
+
+    def _handle_phase_consolidate(self, payload: dict) -> None:
+        """主C 单次调用,识别同源方案 → 合并成 K 个共识方案。失败兜底为不合并(每个 raw 方案各自成 cid)。"""
+        question = (payload or {}).get('question', '').strip()
+        proposals = [_proposal_from_dict(d) for d in (payload or {}).get('proposals') or []]
+        meta = get_chat(self.chat_id)
+        if not question or not meta or not proposals:
+            return
+        valid_proposals = [p for p in proposals if not p.error]
+        if not valid_proposals:
+            return
+
+        self._publish_system_notice('阶段 2/5 — 主C 正在识别同源方案,合并出共识方案集...')
+
+        try:
+            mod_endpoint = self._moderator_endpoint()
+            result = run_consolidate_round(
+                question=question, proposals=proposals,
+                moderator_endpoint=mod_endpoint,
+                moderator_name=get_moderator_name(),
+                timeout=60,
+            )
+            if result.error:
+                self._publish_system_notice(
+                    f'⚠️ 主C 合并失败({result.error}),系统兜底:每个原始方案各自独立。'
+                )
+                result = consolidation_fallback(proposals)
+        except Exception as e:
+            self._publish_error(f'consolidate 异常,fallback 不合并: {e}', traceback.format_exc())
+            result = consolidation_fallback(proposals)
+
+        # 主C 发布"共识方案"汇总气泡
+        panel_text = self._render_consolidated_panel(result)
+        panel_msg = ChatMessage(
+            id='', chat_id=self.chat_id, role='moderator',
+            sender_id=MODERATOR_ID, sender_name=get_moderator_name(),
+            mentioned=[], text=panel_text, kind='consolidated_panel',
+            timestamp=time.time(),
+            extra={
+                'consolidated': [c.to_dict() for c in result.consolidated],
+                'merge_reasoning': result.merge_reasoning,
+            },
+        )
+        saved = append_message(self.chat_id, panel_msg)
+        self._publish_message_event(saved, finalized=True)
+        self._discussion_calls += 1
+
+        # 如果合并后只剩 1 个 cid（全员共识）→ 跳过 vote 直接进 summary
+        if len(result.consolidated) <= 1:
+            self._publish_system_notice(
+                f'共识方案合并后只剩 1 个方向,系统跳过分析/投票,直接进最终判断。'
+            )
+            self._task_queue.put(('phase_summary', {
+                'question': question,
+                'proposals': [p.to_dict() for p in proposals],
+                'consolidated': [c.to_dict() for c in result.consolidated],
+                'analyses': [],
+                'votes': [],
+                'tally': {result.consolidated[0].cid: len(valid_proposals)} if result.consolidated else {},
+                'unanimous': True,
+            }))
+            return
+
+        # 进入阶段 2.5: agent 审查合并(可能触发 v2 修订)
+        self._task_queue.put(('phase_review', {
+            'question': question,
+            'proposals': [p.to_dict() for p in proposals],
+            'consolidated': [c.to_dict() for c in result.consolidated],
+        }))
+
+    # ---- phase 2.5: agent 并发审查主C 的合并 ----
+
+    def _handle_phase_review(self, payload: dict) -> None:
+        question = (payload or {}).get('question', '').strip()
+        proposals = [_proposal_from_dict(d) for d in (payload or {}).get('proposals') or []]
+        consolidated = [_consolidated_from_dict(d) for d in (payload or {}).get('consolidated') or []]
+        meta = get_chat(self.chat_id)
+        if not question or not meta or not consolidated:
+            return
+        members = self._resolve_silent_members(meta)
+        if not members:
+            return
+        self._publish_system_notice(
+            f'阶段 2.5/5 — 各专家审查主C 的合并方案 ({len(members)} 位独立审查,彼此不看)...'
+        )
+        reviews = run_merge_review_round(
+            question=question, consolidated=consolidated, members=members,
+            timeout_per_agent=30, max_workers=min(8, len(members)),
+        )
+        # 单 agent review 入库
+        for r in reviews:
+            if r.error:
+                continue
+            text = ('✓ 接受合并：' + r.review_text) if r.accept else ('✕ 异议：' + r.review_text)
+            agent_msg = ChatMessage(
+                id='', chat_id=self.chat_id, role='agent',
+                sender_id=r.agent_id, sender_name=r.agent_name,
+                mentioned=[], text=text, mode='chat',
+                kind='review', timestamp=time.time(),
+                extra=r.to_dict(),
+            )
+            saved = append_message(self.chat_id, agent_msg)
+            self._publish_message_event(saved, finalized=True)
+
+        # 汇总 panel
+        panel_text = self._render_review_panel(reviews)
+        panel_msg = ChatMessage(
+            id='', chat_id=self.chat_id, role='moderator',
+            sender_id=MODERATOR_ID, sender_name=get_moderator_name(),
+            mentioned=[], text=panel_text, kind='merge_review_panel',
+            timestamp=time.time(),
+            extra={
+                'reviews': [r.to_dict() for r in reviews],
+                'objection_count': sum(1 for r in reviews if not r.accept and not r.error),
+            },
+        )
+        saved = append_message(self.chat_id, panel_msg)
+        self._publish_message_event(saved, finalized=True)
+        self._discussion_calls += sum(1 for r in reviews if not r.error)
+
+        has_objection = any(not r.accept for r in reviews if not r.error)
+
+        if has_objection:
+            # 有异议 → 触发 v2 修订
+            self._task_queue.put(('phase_consolidate_v2', {
+                'question': question,
+                'proposals': [p.to_dict() for p in proposals],
+                'v1_consolidated': [c.to_dict() for c in consolidated],
+                'reviews': [r.to_dict() for r in reviews],
+            }))
+        else:
+            # 全员接受 → 直接进 analysis (用 v1 consolidated)
+            self._publish_system_notice('全员接受主C 的合并 → 直接进入交叉分析阶段')
+            self._task_queue.put(('phase_analysis', {
+                'question': question,
+                'proposals': [p.to_dict() for p in proposals],
+                'consolidated': [c.to_dict() for c in consolidated],
+            }))
+
+    # ---- phase 2.7: 主C 基于异议修订合并(只在有异议时跑) ----
+
+    def _handle_phase_consolidate_v2(self, payload: dict) -> None:
+        question = (payload or {}).get('question', '').strip()
+        proposals = [_proposal_from_dict(d) for d in (payload or {}).get('proposals') or []]
+        v1_consolidated = [_consolidated_from_dict(d) for d in (payload or {}).get('v1_consolidated') or []]
+        reviews = [_review_from_dict(d) for d in (payload or {}).get('reviews') or []]
+        meta = get_chat(self.chat_id)
+        if not question or not meta or not v1_consolidated:
+            return
+
+        objection_count = sum(1 for r in reviews if not r.accept and not r.error)
+        self._publish_system_notice(
+            f'阶段 2.7/5 — 主C 综合 {objection_count} 条异议,修订合并方案...'
+        )
+
+        valid_proposers = [p.agent_name for p in proposals if not p.error]
+        try:
+            mod_endpoint = self._moderator_endpoint()
+            result = run_consolidate_v2_round(
+                question=question,
+                v1_consolidated=v1_consolidated,
+                reviews=reviews,
+                valid_proposer_names=valid_proposers,
+                moderator_endpoint=mod_endpoint,
+                moderator_name=get_moderator_name(),
+                timeout=60,
+            )
+            if result.error:
+                self._publish_system_notice(
+                    f'⚠️ 主C v2 修订失败({result.error}),保持 v1 合并继续。'
+                )
+                # fallback: v1 不变,直接进 analysis
+                self._task_queue.put(('phase_analysis', {
+                    'question': question,
+                    'proposals': [p.to_dict() for p in proposals],
+                    'consolidated': [c.to_dict() for c in v1_consolidated],
+                }))
+                return
+        except Exception as e:
+            self._publish_error(f'consolidate_v2 异常: {e}', traceback.format_exc())
+            self._task_queue.put(('phase_analysis', {
+                'question': question,
+                'proposals': [p.to_dict() for p in proposals],
+                'consolidated': [c.to_dict() for c in v1_consolidated],
+            }))
+            return
+
+        # 修订后的 consolidated_panel (revision='revised')
+        panel_text = self._render_consolidated_panel(result)
+        panel_msg = ChatMessage(
+            id='', chat_id=self.chat_id, role='moderator',
+            sender_id=MODERATOR_ID, sender_name=get_moderator_name(),
+            mentioned=[], text=panel_text, kind='consolidated_panel',
+            timestamp=time.time(),
+            extra={
+                'consolidated': [c.to_dict() for c in result.consolidated],
+                'merge_reasoning': result.merge_reasoning,
+                'revision': 'revised',
+                'review_decisions': result.review_decisions,
+            },
+        )
+        saved = append_message(self.chat_id, panel_msg)
+        self._publish_message_event(saved, finalized=True)
+        self._discussion_calls += 1
+
+        # 1 个 cid 全员共识 → 跳过 analysis/vote 直接 summary
+        if len(result.consolidated) <= 1:
+            self._publish_system_notice('修订后只剩 1 个共识方案,跳过分析/投票直接出最终判断。')
+            self._task_queue.put(('phase_summary', {
+                'question': question,
+                'proposals': [p.to_dict() for p in proposals],
+                'consolidated': [c.to_dict() for c in result.consolidated],
+                'analyses': [], 'votes': [],
+                'tally': ({result.consolidated[0].cid: len(valid_proposers)}
+                          if result.consolidated else {}),
+                'unanimous': True,
+            }))
+            return
+
+        # 进 analysis (用 v2 consolidated)
         self._task_queue.put(('phase_analysis', {
             'question': question,
             'proposals': [p.to_dict() for p in proposals],
+            'consolidated': [c.to_dict() for c in result.consolidated],
         }))
 
     # ---- phase 2: cross analysis ----
 
     def _handle_phase_analysis(self, payload: dict) -> None:
         question = (payload or {}).get('question', '').strip()
-        proposals_raw = (payload or {}).get('proposals') or []
-        proposals = [_proposal_from_dict(d) for d in proposals_raw]
+        proposals = [_proposal_from_dict(d) for d in (payload or {}).get('proposals') or []]
+        consolidated = [_consolidated_from_dict(d) for d in (payload or {}).get('consolidated') or []]
         meta = get_chat(self.chat_id)
-        if not question or not meta or not proposals:
+        if not question or not meta or not consolidated:
             return
         members = self._resolve_silent_members(meta)
         if not members:
             return
         self._publish_system_notice(
-            f'阶段 2/4 — 交叉分析：{len(members)} 位专家正在独立评估全部方案（彼此不看）...'
+            f'阶段 3/5 — 交叉分析：{len(members)} 位专家独立评估 {len(consolidated)} 个共识方案的优劣（彼此不看）...'
         )
         analyses = run_cross_analysis_round(
-            question=question, proposals=proposals, members=members,
+            question=question, consolidated=consolidated, members=members,
             timeout_per_agent=45, max_workers=min(8, len(members)),
         )
         # 单 agent 分析入库
         for a in analyses:
             if a.error:
                 continue
-            text_lines = [
-                f'偏好：{a.preferred_proposer_name}',
-                f'偏好理由：{a.preferred_reason}',
-            ]
-            if a.rejections:
-                text_lines.append('否决：')
-                for r in a.rejections:
-                    text_lines.append(f'- {r.proposer_name}：{r.reason}')
+            text_lines = [f'偏好：{a.preferred_cid} ({a.preferred_label})',
+                          f'偏好理由：{a.preferred_reason}']
+            if a.evaluations:
+                text_lines.append('客观评价：')
+                for ev in a.evaluations:
+                    pros = ' / '.join(ev.pros) if ev.pros else '(无)'
+                    cons = ' / '.join(ev.cons) if ev.cons else '(无)'
+                    text_lines.append(f'- {ev.cid}: 优势={pros} | 劣势={cons}')
             agent_msg = ChatMessage(
                 id='', chat_id=self.chat_id, role='agent',
                 sender_id=a.agent_id, sender_name=a.agent_name,
@@ -678,23 +939,25 @@ class ChatSessionRunner:
             saved = append_message(self.chat_id, agent_msg)
             self._publish_message_event(saved, finalized=True)
 
-        # 阶段汇总
-        panel_text = self._render_analysis_panel(analyses)
+        panel_text = self._render_analysis_panel(analyses, consolidated)
         panel_msg = ChatMessage(
             id='', chat_id=self.chat_id, role='moderator',
             sender_id=MODERATOR_ID, sender_name=get_moderator_name(),
             mentioned=[], text=panel_text, kind='analysis_panel',
             timestamp=time.time(),
-            extra={'analyses': [a.to_dict() for a in analyses]},
+            extra={
+                'analyses': [a.to_dict() for a in analyses],
+                'consolidated': [c.to_dict() for c in consolidated],
+            },
         )
         saved = append_message(self.chat_id, panel_msg)
         self._publish_message_event(saved, finalized=True)
         self._discussion_calls += sum(1 for a in analyses if not a.error)
 
-        # 进入阶段 3
         self._task_queue.put(('phase_vote', {
             'question': question,
             'proposals': [p.to_dict() for p in proposals],
+            'consolidated': [c.to_dict() for c in consolidated],
             'analyses': [a.to_dict() for a in analyses],
         }))
 
@@ -703,18 +966,19 @@ class ChatSessionRunner:
     def _handle_phase_vote(self, payload: dict) -> None:
         question = (payload or {}).get('question', '').strip()
         proposals = [_proposal_from_dict(d) for d in (payload or {}).get('proposals') or []]
+        consolidated = [_consolidated_from_dict(d) for d in (payload or {}).get('consolidated') or []]
         analyses = [_analysis_from_dict(d) for d in (payload or {}).get('analyses') or []]
         meta = get_chat(self.chat_id)
-        if not question or not meta or not proposals:
+        if not question or not meta or not consolidated:
             return
         members = self._resolve_silent_members(meta)
         if not members:
             return
         self._publish_system_notice(
-            f'阶段 3/4 — 沉默投票：{len(members)} 位专家正在独立投票（看不到彼此的票）...'
+            f'阶段 4/5 — 沉默投票：{len(members)} 位专家正在独立投票 {len(consolidated)} 个共识方案（看不到彼此的票）...'
         )
         votes = run_silent_vote_round(
-            question=question, proposals=proposals, analyses=analyses,
+            question=question, consolidated=consolidated, analyses=analyses,
             members=members,
             timeout_per_agent=30, max_workers=min(8, len(members)),
         )
@@ -723,7 +987,7 @@ class ChatSessionRunner:
             if v.error:
                 continue
             change_note = f' （从初始倾向改变：{v.change_basis}）' if v.changed_from_analysis else ''
-            text = f'投票：{v.voted_for_name}\n理由：{v.reason}{change_note}'
+            text = f'投票：{v.voted_for_cid} ({v.voted_for_label})\n理由：{v.reason}{change_note}'
             agent_msg = ChatMessage(
                 id='', chat_id=self.chat_id, role='agent',
                 sender_id=v.agent_id, sender_name=v.agent_name,
@@ -734,9 +998,8 @@ class ChatSessionRunner:
             saved = append_message(self.chat_id, agent_msg)
             self._publish_message_event(saved, finalized=True)
 
-        tally = tally_votes(votes, proposals)
-        # 阶段汇总
-        panel_text = self._render_vote_panel(votes, tally)
+        tally = tally_votes(votes, consolidated)
+        panel_text = self._render_vote_panel(votes, tally, consolidated)
         panel_msg = ChatMessage(
             id='', chat_id=self.chat_id, role='moderator',
             sender_id=MODERATOR_ID, sender_name=get_moderator_name(),
@@ -745,16 +1008,18 @@ class ChatSessionRunner:
             extra={
                 'votes': [v.to_dict() for v in votes],
                 'tally': tally,
+                'consolidated': [c.to_dict() for c in consolidated],
             },
         )
         saved = append_message(self.chat_id, panel_msg)
         self._publish_message_event(saved, finalized=True)
         self._discussion_calls += sum(1 for v in votes if not v.error)
 
-        # 进入阶段 4
+        # 进入阶段 5
         self._task_queue.put(('phase_summary', {
             'question': question,
             'proposals': [p.to_dict() for p in proposals],
+            'consolidated': [c.to_dict() for c in consolidated],
             'analyses': [a.to_dict() for a in analyses],
             'votes': [v.to_dict() for v in votes],
             'tally': tally,
@@ -765,22 +1030,28 @@ class ChatSessionRunner:
     def _handle_phase_summary(self, payload: dict) -> None:
         question = (payload or {}).get('question', '').strip()
         proposals = [_proposal_from_dict(d) for d in (payload or {}).get('proposals') or []]
+        consolidated = [_consolidated_from_dict(d) for d in (payload or {}).get('consolidated') or []]
         analyses = [_analysis_from_dict(d) for d in (payload or {}).get('analyses') or []]
         votes = [_vote_from_dict(d) for d in (payload or {}).get('votes') or []]
         tally = (payload or {}).get('tally') or {}
+        unanimous = bool((payload or {}).get('unanimous', False))
         meta = get_chat(self.chat_id)
         if not meta:
             return
         members = self._resolve_members(meta)
         endpoint = self._moderator_endpoint()
-        self._publish_system_notice('阶段 4/4 — 主C 正在做唱票 + 高阶判断 + @用户...')
+        self._publish_system_notice(
+            '阶段 5/5 — 主C 正在做唱票 + 高阶判断 + @用户...'
+            + (' （全员共识,无需投票）' if unanimous else '')
+        )
         try:
             summary_text = generate_final_summary(
                 endpoint=endpoint, user_info=self._user_info,
                 members=members, initial_topic=meta.initial_topic,
                 user_question=question,
-                proposals=proposals, analyses=analyses, votes=votes,
-                tally=tally,
+                proposals=proposals, consolidated=consolidated,
+                analyses=analyses, votes=votes,
+                tally=tally, unanimous=unanimous,
             )
         except Exception as e:
             self._publish_error(f'final_summary 失败: {e}', traceback.format_exc())
@@ -849,8 +1120,59 @@ class ChatSessionRunner:
             lines.append('')
         return '\n'.join(lines).rstrip()
 
-    def _render_analysis_panel(self, analyses: List[CrossAnalysis]) -> str:
-        lines = ['🔬 **阶段 2：交叉分析** — 各专家独立评估全部方案', '']
+    def _render_consolidated_panel(self, result: ConsolidationResult) -> str:
+        rev_tag = '（v2 — 已根据 agent 异议修订）' if result.revision == 'revised' else '（v1 — 初次合并,等待审查）'
+        lines = [f'🧩 **阶段 2：合并同源方案** {rev_tag}', '']
+        if result.merge_reasoning:
+            lines.append(f'_主C 合并思路:_ {result.merge_reasoning}')
+            lines.append('')
+        for c in result.consolidated:
+            lines.append(f'**{c.cid}** — {c.concept}')
+            lines.append(f'- 关键选择: {c.key_choices}')
+            lines.append(f'- 理由: {c.rationale}')
+            lines.append(f'- 跟其他方向的差异: {c.distinctive_axis}')
+            merged = '、'.join(c.merged_proposer_names) or '(无)'
+            lines.append(f'- 涵盖原始方案: {merged}')
+            lines.append('')
+        # v2 时附带异议处理情况
+        if result.revision == 'revised' and result.review_decisions:
+            lines.append('---')
+            lines.append('_主C 对各 agent 异议的处理:_')
+            for rd in result.review_decisions:
+                name = rd.get('agent_name', '')
+                decision = rd.get('decision', '')
+                expl = rd.get('explanation', '')
+                lines.append(f'- **{name}**: {decision} — {expl}')
+        return '\n'.join(lines).rstrip()
+
+    def _render_review_panel(self, reviews: List[MergeReview]) -> str:
+        accept_count = sum(1 for r in reviews if r.accept and not r.error)
+        objection_count = sum(1 for r in reviews if not r.accept and not r.error)
+        lines = [
+            f'📋 **阶段 2.5：合并审查** — '
+            f'{accept_count} 位接受 / {objection_count} 位提出异议',
+            ''
+        ]
+        for r in reviews:
+            head = f'**{r.agent_name}**'
+            if r.role:
+                from .discussion_roles import get_role
+                role = get_role(r.role)
+                if role:
+                    head += f' {role.badge}'
+            if r.error:
+                lines.append(f'{head}：[未响应] {r.error}')
+                continue
+            tag = '✓ 接受' if r.accept else '✕ 异议'
+            lines.append(f'{head} {tag}')
+            lines.append(f'  {r.review_text}')
+            lines.append('')
+        return '\n'.join(lines).rstrip()
+
+    def _render_analysis_panel(self, analyses: List[CrossAnalysis],
+                                consolidated: List[ConsolidatedProposal]) -> str:
+        cid_to_concept = {c.cid: c.concept for c in consolidated}
+        lines = ['🔬 **阶段 3：交叉分析** — 各专家独立评估每个共识方案的优劣', '']
         for a in analyses:
             head = f'**{a.agent_name}**'
             if a.role:
@@ -863,29 +1185,34 @@ class ChatSessionRunner:
                 lines.append('')
                 continue
             lines.append(head)
-            lines.append(f'- 偏好 → {a.preferred_proposer_name}：{a.preferred_reason}')
-            for r in a.rejections:
-                lines.append(f'  - 否决 {r.proposer_name}：{r.reason}')
+            pref_label = cid_to_concept.get(a.preferred_cid, a.preferred_label)
+            lines.append(f'- 偏好 → **{a.preferred_cid}** ({pref_label})：{a.preferred_reason}')
+            for ev in a.evaluations:
+                pros = ' / '.join(ev.pros) if ev.pros else '(无)'
+                cons = ' / '.join(ev.cons) if ev.cons else '(无)'
+                lines.append(f'  - {ev.cid}: 优 [{pros}] / 劣 [{cons}]')
             lines.append('')
         return '\n'.join(lines).rstrip()
 
-    def _render_vote_panel(self, votes: List[Vote], tally: Dict[str, int]) -> str:
-        lines = ['🗳️ **阶段 3：沉默投票** — 各专家独立投票（看不到彼此）', '']
-        # 票数分布
+    def _render_vote_panel(self, votes: List[Vote], tally: Dict[str, int],
+                            consolidated: List[ConsolidatedProposal]) -> str:
+        cid_to_concept = {c.cid: c.concept for c in consolidated}
+        lines = ['🗳️ **阶段 4：沉默投票** — 各专家独立投票共识方案（看不到彼此）', '']
         if tally:
             sorted_tally = sorted(tally.items(), key=lambda kv: -kv[1])
             lines.append('**票数分布**：')
-            for name, count in sorted_tally:
-                lines.append(f'- {name}: {count} 票')
+            for cid, count in sorted_tally:
+                concept = cid_to_concept.get(cid, '')
+                lines.append(f'- **{cid}** ({concept}): {count} 票')
             lines.append('')
-        # 每位 voter 的票 + 是否改变
         lines.append('**每位投票详情**：')
         for v in votes:
             if v.error:
                 lines.append(f'- **{v.agent_name}**：[未响应]')
                 continue
             change_tag = ' ⟳ 改变倾向' if v.changed_from_analysis else ''
-            lines.append(f'- **{v.agent_name}** → {v.voted_for_name}{change_tag}：{v.reason}')
+            label = cid_to_concept.get(v.voted_for_cid, v.voted_for_label)
+            lines.append(f'- **{v.agent_name}** → **{v.voted_for_cid}** ({label}){change_tag}：{v.reason}')
             if v.changed_from_analysis and v.change_basis:
                 lines.append(f'    依据：{v.change_basis}')
         return '\n'.join(lines)

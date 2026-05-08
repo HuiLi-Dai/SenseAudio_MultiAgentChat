@@ -1,5 +1,5 @@
 name: SenseAudio_MultiAgentChat
-version: 1.3.0
+version: 1.5.0
 description: >
   多 Agent 群聊与共识决策 skill。让用户从自己的 AudioClaw agent 实例中
   召集若干 agent 入群，由内置主C 协调讨论、单轮投票收口，形成最终推荐方案。

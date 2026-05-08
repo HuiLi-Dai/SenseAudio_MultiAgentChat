@@ -1481,11 +1481,165 @@ button { font-family: inherit; }
 /* v1.3 流水线汇总气泡（proposal_panel / analysis_panel / vote_panel）— 主C 发的 */
 .msg.kind-proposal_panel .bubble,
 .msg.kind-analysis_panel .bubble,
-.msg.kind-vote_panel .bubble {
+.msg.kind-vote_panel .bubble,
+.msg.kind-consolidated_panel .bubble {
   background: linear-gradient(135deg,
     rgba(255, 138, 61, 0.05),
     rgba(255, 87, 87, 0.04));
   border: 1px solid rgba(255, 138, 61, 0.32);
+}
+
+/* v1.4 — consolidated_panel 特有元素 */
+.consolidate-reasoning {
+  font-size: 12px;
+  color: var(--text-muted);
+  font-style: italic;
+  padding: 8px 10px;
+  background: rgba(255, 138, 61, 0.05);
+  border-left: 3px solid rgba(255, 138, 61, 0.5);
+  border-radius: 0 4px 4px 0;
+  margin-bottom: 8px;
+}
+.consolidated-row {
+  border-color: rgba(255, 138, 61, 0.4);
+}
+.consolidated-cid {
+  background: var(--moderator);
+  color: #fff;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 4px;
+  font-size: 12px;
+  letter-spacing: 0.5px;
+  margin-right: 6px;
+}
+.consolidated-merged {
+  font-size: 12px;
+  color: var(--text-muted);
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px dashed var(--border);
+}
+.consolidated-merged-list {
+  color: var(--text);
+}
+
+/* v1.5 — revision 标记 (consolidated_panel v1 / v2 区分) */
+.revision-badge {
+  display: inline-block;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 4px;
+  margin-bottom: 6px;
+  margin-left: 6px;
+}
+.revision-revised {
+  background: linear-gradient(90deg, #10b981, #06a3b9);
+  color: #fff;
+}
+
+/* v1.5 — merge review (单条 + panel) */
+.msg.kind-review .bubble,
+.msg.kind-merge_review_panel .bubble {
+  background: rgba(16, 185, 129, 0.04);
+  border: 1px solid rgba(16, 185, 129, 0.32);
+}
+.review-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 4px;
+}
+.review-accept-tag {
+  font-size: 11px;
+  padding: 1px 6px;
+  background: rgba(16, 185, 129, 0.12);
+  color: #10b981;
+  border-radius: 4px;
+  border: 1px solid rgba(16, 185, 129, 0.4);
+  font-weight: 500;
+}
+.review-objection-tag {
+  font-size: 11px;
+  padding: 1px 6px;
+  background: rgba(239, 68, 68, 0.10);
+  color: var(--danger);
+  border-radius: 4px;
+  border: 1px solid rgba(239, 68, 68, 0.4);
+  font-weight: 500;
+}
+.review-error-tag {
+  font-size: 11px;
+  padding: 1px 6px;
+  background: var(--bg-elev-2);
+  color: var(--text-muted);
+  border-radius: 4px;
+  font-style: italic;
+}
+.review-text {
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--text);
+  margin-top: 4px;
+  padding: 6px 8px;
+  background: var(--bg);
+  border-left: 2px solid var(--border-strong);
+  border-radius: 0 4px 4px 0;
+}
+.review-row .position-head {
+  flex-wrap: wrap;
+}
+
+/* v1.5 — review_decisions (主C v2 修订时对各异议的处理) */
+.review-decisions {
+  margin-top: 10px;
+  padding: 8px 10px;
+  background: var(--bg-elev);
+  border: 1px dashed var(--border-strong);
+  border-radius: 6px;
+}
+.review-decisions-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+  margin-bottom: 6px;
+}
+.review-decision-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  margin-bottom: 3px;
+  flex-wrap: wrap;
+}
+.review-decision-name {
+  font-weight: 600;
+  min-width: 100px;
+  color: var(--text);
+}
+.review-decision-tag {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 3px;
+  font-weight: 500;
+}
+.review-decision-tag.rd-accepted {
+  background: rgba(16, 185, 129, 0.12);
+  color: #10b981;
+}
+.review-decision-tag.rd-rejected {
+  background: rgba(239, 68, 68, 0.10);
+  color: var(--danger);
+}
+.review-decision-tag.rd-other {
+  background: rgba(249, 115, 22, 0.10);
+  color: var(--moderator);
+}
+.review-decision-expl {
+  flex: 1;
+  color: var(--text-muted);
+  min-width: 200px;
 }
 
 /* analysis 单条/汇总里的 否决列表 */
