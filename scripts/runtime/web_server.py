@@ -55,7 +55,7 @@ from .discussion_roles import (
     assign_discussion_roles, role_to_public_dict,
 )
 from .model_registry import (
-    DEFAULT_MODERATOR_MODEL, MODELS, assign_models_round_robin,
+    DEFAULT_MODERATOR_MODEL, list_models, assign_models_round_robin,
     get_model, is_known as is_known_model,
 )
 from .secretary_store import (
@@ -174,13 +174,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 _json_response(self, 200, {'agents': agents})
                 return
             if path == '/api/models':
-                # 给前端列出可选模型 + 默认主C 模型 + 自动分配的轮询顺序参考
+                # 给前端列出可选模型 + 默认首席秘书模型 + 自动分配的轮询顺序参考。
+                # list_models() 动态读 model_discovery 的 cache(后台 probe staging
+                # 网关得来),首次启动 cache miss 时回退到硬编码 fallback 列表。
                 _json_response(self, 200, {
                     'models': [
                         {
                             'id': m.id, 'name': m.name, 'family': m.family,
                             'badge': m.badge, 'description': m.description,
-                        } for m in MODELS
+                        } for m in list_models()
                     ],
                     'default_moderator_model': DEFAULT_MODERATOR_MODEL,
                 })
@@ -318,10 +320,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 # 缺省字段 / 空 / 'auto' → 走自动分配；显式 model_id → 用户手动指定
                 member_models: dict = body.get('member_models') or {}
                 auto_assign: bool = bool(body.get('auto_assign_models', True))
+                # v1.6.1 讨论模式三选一:'quick' / 'discuss' / 'roast'(默认 quick)
+                discussion_mode: str = (body.get('discussion_mode') or 'quick')
+                if discussion_mode not in ('quick', 'discuss', 'roast'):
+                    discussion_mode = 'quick'
                 if not member_ids:
                     _json_response(self, 400, {'error': '至少需要一个 agent'})
                     return
-                # 必带主C
+                # 必带首席秘书
                 from .moderator import build_moderator_member, MODERATOR_ID
                 all_agents = {a.id: a for a in list_agent_instances()}
                 members = [build_moderator_member()]
@@ -333,7 +339,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if auto_assign:
                     auto_pool = assign_models_round_robin(
                         len(expert_ids),
-                        exclude_first_family='senseaudio',  # 主C 已经是 senseaudio,第一个专家避开同家族
+                        exclude_first_family='senseaudio',  # 首席秘书已经是 senseaudio,第一个专家避开同家族
                     )
                 # 对抗角色按群规模随机分配 1-3 个 challenger / data_skeptic / outlier
                 role_pool = assign_discussion_roles(len(expert_ids))
@@ -364,7 +370,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if len(members) < 2:
                     _json_response(self, 400, {'error': '没有有效 agent'})
                     return
-                chat = create_chat(name=name, members=members, initial_topic=initial_topic)
+                chat = create_chat(name=name, members=members, initial_topic=initial_topic,
+                                   discussion_mode=discussion_mode)
                 # 如果有初始话题，立即作为用户消息发出
                 if initial_topic.strip():
                     runner = get_or_create_session(chat.id, _bus)
@@ -493,6 +500,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             'vote_round': c.vote_round,
             'final_summary': c.final_summary,
             'paused': c.paused,
+            'discussion_mode': c.discussion_mode,
             'is_running': is_running,
             'members': [self._member_to_dict(m) for m in c.members],
         }
@@ -515,7 +523,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         return asdict(m)
 
     def _serve_avatar(self, agent_id: str) -> None:
-        # 主C 头像：用秘书自定义图（如果有）
+        # 首席秘书头像：用秘书自定义图（如果有）
         if agent_id == '__moderator__':
             ap = get_secretary_avatar_path()
             if ap and ap.exists():
@@ -601,10 +609,32 @@ class _ThreadingServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
 
 
 def serve(port: int = 0, host: str = '127.0.0.1') -> tuple[_ThreadingServer, int]:
-    """启动 HTTP server，返回 (server, port)。如果 port=0 则 OS 自动分配。"""
-    server = _ThreadingServer((host, port), Handler)
-    actual_port = server.server_address[1]
-    return server, actual_port
+    """启动 HTTP server。
+
+    port 入参:
+      - 显式整数(>0):尝试绑那个端口,失败抛错
+      - 0:走"固定端口策略" — 先试 MULTIAGENTCHAT_PORT 环境变量,
+        否则试默认固定端口 50519;被占则 fallback 到 OS 随机分配
+    """
+    if port and port > 0:
+        server = _ThreadingServer((host, port), Handler)
+        return server, server.server_address[1]
+
+    # port=0 → 固定端口策略
+    import os
+    candidates: list = []
+    env_port = os.environ.get('MULTIAGENTCHAT_PORT', '').strip()
+    if env_port.isdigit():
+        candidates.append(int(env_port))
+    candidates.append(50519)  # 默认固定开发端口,避免每次换 url
+    candidates.append(0)      # 兜底:随机
+    for p in candidates:
+        try:
+            server = _ThreadingServer((host, p), Handler)
+            return server, server.server_address[1]
+        except OSError:
+            continue
+    raise RuntimeError('无法绑定任何端口(包括随机)')
 
 
 def get_event_bus() -> EventBus:

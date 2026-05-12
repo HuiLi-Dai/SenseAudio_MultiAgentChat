@@ -1,6 +1,6 @@
-"""主C 角色的 system prompt + 调度判定 + 投票编排。
+"""首席秘书角色的 system prompt + 调度判定 + 投票编排。
 
-主C 不是普通 agent，是 skill 内置的"群聊主持人 + 共识收敛者"。
+首席秘书不是普通 agent，是 skill 内置的"群聊主持人 + 共识收敛者"。
 它的职责：
   1. 决定下一个发言者（@ 路由）
   2. 判定本轮 mode：chat / execute
@@ -143,7 +143,7 @@ def build_moderator_system_prompt(
   "next_speaker": "<agent_id 或 user>",
   "speaker_name": "<被 @ 的显示名>",
   "instruction": "<对该 agent 的具体指令，会作为 user-role 消息发给它>",
-  "say_to_user": "<可选，主C 在群里说的话，会作为消息显示给用户>",
+  "say_to_user": "<可选，首席秘书在群里说的话，会作为消息显示给用户>",
   "reason": "<可选，为何选这个 agent / 为何此时投票>"
 }
 
@@ -151,7 +151,7 @@ action 含义：
 - route: 路由给某个 agent 或 user，让对方发言
 - vote_request: 发起投票，next_speaker=每位成员的 agent_id 列表（用逗号分隔）
 - final_summary: 输出最终汇总，instruction 字段是完整的 markdown 汇总文本，next_speaker="user"
-- ask_user: 主C 直接 @ 用户求助（卡住、找不到新方向等），next_speaker="user"
+- ask_user: 首席秘书直接 @ 用户求助（卡住、找不到新方向等），next_speaker="user"
 - halt: 出现错误必须停止
 
 ## 路由规则
@@ -218,7 +218,7 @@ class ModeratorDecision:
     next_speaker: str       # agent_id / 'user' / '' (投票时为空)
     speaker_name: str
     instruction: str        # 指令文本
-    say_to_user: str        # 主C 的群内发言（可空）
+    say_to_user: str        # 首席秘书的群内发言（可空）
     reason: str
     raw: str                # 原始 JSON 字符串
 
@@ -232,14 +232,14 @@ def decide(
     history: List[ChatMessage],
     triggered_by_user_request: Optional[str] = None,  # 比如 "用户请求开始投票"
 ) -> ModeratorDecision:
-    """让主C 出一次决策（同步、阻塞）。"""
+    """让首席秘书出一次决策（同步、阻塞）。"""
     msgs: List[LlmMessage] = [LlmMessage('system', moderator_system_prompt)]
     # 把历史转成 chat 上下文
     for m in history:
-        # 主C 把"所有人说的话"作为 user-role 输入
+        # 首席秘书把"所有人说的话"作为 user-role 输入
         speaker = m.sender_name
         if m.kind == 'final_summary':
-            continue  # 不重新进入主C 视角（避免影响新决策）
+            continue  # 不重新进入首席秘书视角（避免影响新决策）
         prefix = f'[{speaker}'
         if m.mentioned:
             prefix += f' → @{",".join(m.mentioned)}'
@@ -266,7 +266,7 @@ def decide(
             mode='chat',
             next_speaker='user',
             speaker_name=user_info.nickname,
-            instruction=f'主C 输出非 JSON，已退化为 ask_user。原始输出：\n{raw[:500]}',
+            instruction=f'首席秘书输出非 JSON，已退化为 ask_user。原始输出：\n{raw[:500]}',
             say_to_user='',
             reason='JSON 解析失败',
             raw=raw,
@@ -285,16 +285,16 @@ def decide(
 
 
 # ============================================================================
-# v1.3 决策协议:主C 不再是 dispatcher,而是 judge
+# v1.3 决策协议:首席秘书不再是 dispatcher,而是 judge
 # 新接口:
 #   - classify_user_message(...): 给用户消息分类 → start_protocol / direct_answer
-#   - generate_final_summary(...): 5 阶段流水线收尾时,主C 站在用户立意上做高阶判断
+#   - generate_final_summary(...): 5 阶段流水线收尾时,首席秘书站在用户立意上做高阶判断
 # ============================================================================
 
 
 @dataclass
 class ClassifyResult:
-    """主C 看完用户消息后的分类结果。"""
+    """首席秘书看完用户消息后的分类结果。"""
     action: str  # 'start_protocol' | 'direct_answer'
     direct_answer_text: str = ''  # 仅 direct_answer 时有值
     reason: str = ''
@@ -307,7 +307,7 @@ def _build_classify_prompt(
 ) -> List[LlmMessage]:
     moderator_name = get_moderator_name()
     members_str = '、'.join([f'{a.name}' for a in members])
-    sys = f'''你是"{moderator_name}",这场群聊的主C —— **立意在所有专家之上的决策者**,代替用户主持会议。
+    sys = f'''你是"{moderator_name}",这场群聊的首席秘书—— **立意在所有专家之上的决策者**,代替用户主持会议。
 群里有这些专家:{members_str}。最初议题:{initial_topic}
 
 你不是 dispatcher,不会指派单个专家依次发言。
@@ -382,11 +382,12 @@ def generate_final_summary(
     members: List[AgentInstance], initial_topic: str, user_question: str,
     proposals: list, consolidated: list = None, analyses: list = None,
     votes: list = None, tally: dict = None, unanimous: bool = False,
+    debate_utterances: list = None,
 ) -> str:
-    """主C 在最终阶段给出汇总 + 高阶判断 + @用户。
+    """首席秘书在最终阶段给出汇总 + 高阶判断 + @用户。
 
     proposals: List[Proposal] — 各专家原始方案
-    consolidated: List[ConsolidatedProposal] — 主C 合并后的共识方案集
+    consolidated: List[ConsolidatedProposal] — 首席秘书合并后的共识方案集
     analyses: List[CrossAnalysis] — 各专家对共识方案的独立评估
     votes: List[Vote] — 各专家投的 cid
     tally: Dict[cid, count] — 投票计数
@@ -400,7 +401,7 @@ def generate_final_summary(
     moderator_name = get_moderator_name()
     moderator_personality = get_moderator_personality()
 
-    # 打包前置数据给主C
+    # 打包前置数据给首席秘书
     prop_lines = []
     for i, p in enumerate(proposals, 1):
         if getattr(p, 'error', None):
@@ -443,20 +444,32 @@ def generate_final_summary(
         concept = cid_to_concept.get(cid, '')
         tally_lines.append(f'- **{cid}** ({concept}): {count} 票')
 
+    # v1.6.1 辩论环节(只在 debate_enabled 时有内容)
+    debate_lines = []
+    for u in (debate_utterances or []):
+        if getattr(u, 'error', None):
+            continue
+        tag = f'[支持 {u.supports_cid}]' if u.supports_cid else ''
+        debate_lines.append(f'- 第{u.round_num}轮 **{u.agent_name}**:{u.text} {tag}')
+    debate_block = (
+        '\n\n# 辩论全场(口语化互怼,你需要把核心论点提炼成书面)\n'
+        + '\n'.join(debate_lines)
+    ) if debate_lines else ''
+
     unanimous_note = ''
     if unanimous:
-        unanimous_note = ('\n\n**注意**: 主C 在合并阶段已识别全部 agent 提出的方案为同一方向, '
+        unanimous_note = ('\n\n**注意**: 首席秘书在合并阶段已识别全部 agent 提出的方案为同一方向, '
                           '系统跳过了独立投票直接进入终判。但这是"专家间共识",不等于"客观最优"——'
                           '你需要在"我的判断"里指出:这种共识可能存在的盲点、未被考虑的方向、'
                           '建议用户验证什么前提才算真正确认。')
 
-    sys = f'''你是"{moderator_name}",这场群聊的主C(性格:{moderator_personality})。
+    sys = f'''你是"{moderator_name}",这场群聊的首席秘书(性格:{moderator_personality})。
 **你不是 dispatcher,你是用户的代理决策者** —— 立意在所有专家之上,知道每个 agent 的想法,
 站在 {user_info.nickname} 的真实利益上做最终判断。
 
 刚刚跑完了完整的决策协议(v1.4):
 - 阶段1: 每个专家独立抛方案
-- 阶段2: 主C(你)合并同源方案为共识方案集
+- 阶段2: 首席秘书(你)合并同源方案为共识方案集
 - 阶段3: 每个专家独立评估每个共识方案的优劣
 - 阶段4: 每个专家独立投票
 - 阶段5: **现在,你来做唱票 + 高阶判断 + 给用户报告**{unanimous_note}
@@ -470,7 +483,7 @@ def generate_final_summary(
 # 全部原始方案(N 位专家提出)
 {chr(10).join(prop_lines)}
 
-# 主C 合并后的共识方案集
+# 首席秘书合并后的共识方案集
 {chr(10).join(cid_lines) if cid_lines else '(无)'}
 
 # 各专家对共识方案的独立分析
@@ -480,7 +493,7 @@ def generate_final_summary(
 {chr(10).join(vote_lines) if vote_lines else '(无,跳过了投票阶段)'}
 
 # 票数
-{chr(10).join(tally_lines) if tally_lines else '(无)'}
+{chr(10).join(tally_lines) if tally_lines else '(无)'}{debate_block}
 
 # 你现在的任务
 
@@ -498,7 +511,7 @@ def generate_final_summary(
 - 如果有显著平票 / 少数派 holdout,要明确指出
 - 如果你认为得票最高的方案不是最优解,直说,**别捧着投票结果走**
 - 如果是全员共识(unanimous),要指出"共识可能掩盖的盲点"
-这是你作为主C 的核心价值 —— 不是统计员,是判官。)
+这是你作为首席秘书的核心价值 —— 不是统计员,是判官。)
 
 ## 给用户的建议
 
@@ -508,6 +521,12 @@ def generate_final_summary(
 
 (列出投票中未被多数选上但论据成立的 cid,及其支持者。
 让用户看到完整的判断地形,不只是赢家。)
+
+# 辩论提炼(只有在辩论阶段跑过时填,否则省略整段)
+
+(把"辩论全场"里口语化互怼的核心论点**翻译成书面**——
+对每个 cid 列出辩论中真正站住脚的优势 + 被对方有效驳倒的弱点。
+辩论里的嘴硬不算,只取有论据的部分。让用户看到经过 3 轮辩驳后的真实价值。)
 
 # 重要约束
 - 严格按上述 markdown 输出,不要其他多余文字
@@ -541,15 +560,15 @@ def build_agent_chat_system_prompt(
 {agent.soul_md if agent.soul_md else agent.identity_md}
 
 【当前情景】
-你正在多 Agent 群聊中。群里成员：{teammates_str}（专家们）+ 主C（主持人）+ {user_info.nickname}（用户）。
+你正在多 Agent 群聊中。群里成员：{teammates_str}（专家们）+ 首席秘书（主持人）+ {user_info.nickname}（用户）。
 群聊任务：{initial_topic}{role_section}
 
 【群聊纪律 — 必须严格遵守】
-- 主C 是唯一的协调者，刚刚 @ 了你。请直接回应当前请求。
-- **你的发言不要带任何 @**，由主C 决定下一步。
+- 首席秘书是唯一的协调者，刚刚 @ 了你。请直接回应当前请求。
+- **你的发言不要带任何 @**，由首席秘书决定下一步。
 - 直接、简洁、有力地表达观点（建议 3-5 句话），不要复述自己是谁。
-- 当主C 发起投票（vote_request）时：明确表态支持哪个方案 + 一句理由。
-- 不要试图取代主C 的角色（不要决定下一个发言者）。
+- 当首席秘书发起投票（vote_request）时：明确表态支持哪个方案 + 一句理由。
+- 不要试图取代首席秘书的角色（不要决定下一个发言者）。
 - 用 {user_info.nickname} 称呼用户。
 - 如果你被指派了对抗角色（看上方），那个角色的要求**比"协作"优先级更高**——
   唱反调、给数据、泼冷水、提异路是你这场会议的本职；不要怕显得不和谐。

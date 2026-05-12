@@ -106,42 +106,26 @@ def role_to_public_dict(tag: Optional[str]) -> Optional[dict]:
 
 
 def assign_discussion_roles(n_experts: int, seed: Optional[int] = None) -> List[Optional[str]]:
-    """给 n 个专家分配 role,返回 List[role_tag or None],长度 = n。
+    """v1.6.1 起永远返回全 None。
 
-    分配规则:
-      n=0        : []
-      1 ≤ n ≤ 3  : 1 个 challenger
-      4 ≤ n ≤ 6  : 1 challenger + 1 data_skeptic
-      n ≥ 7      : 1 challenger + 1 data_skeptic + 1 outlier
+    历史:v1.2 加这个机制是为了在**串行 routing** 下打破社交锚定。
+    v1.3+ 改成 sealed parallel 后每个 agent 独立产出看不到别人,
+    社交锚定结构上消失,角色注入反而强加立场污染了"客观判断"。
+    用户反馈"体感不佳,与客观讨论相悖" → 永久关闭。
 
-    随机选哪些位置贴标签;其它位置返 None(走 normal IDENTITY 不注入)。
+    保留函数签名(不删)以便代码其它地方继续传 role_tag 调用,
+    role_prompt_block(None) 返回空字符串,等价于不注入。
+    要回滚就把这里恢复成原 dispatch 逻辑(见 git history)。
     """
-    if n_experts <= 0:
-        return []
-    if n_experts <= 3:
-        roles_to_assign = ['challenger']
-    elif n_experts <= 6:
-        roles_to_assign = ['challenger', 'data_skeptic']
-    else:
-        roles_to_assign = ['challenger', 'data_skeptic', 'outlier']
-
-    rng = random.Random(seed) if seed is not None else random.Random()
-    out: List[Optional[str]] = [None] * n_experts
-    positions = list(range(n_experts))
-    rng.shuffle(positions)
-    for pos, role_tag in zip(positions[:len(roles_to_assign)], roles_to_assign):
-        out[pos] = role_tag
-    return out
+    return [None] * max(n_experts, 0)
 
 
 def role_prompt_block(tag: Optional[str], silent_round: bool = False) -> str:
-    """返回该 role 在指定阶段要注入的 prompt 块。空 = 不注入。"""
-    if not tag:
-        return ''
-    if silent_round and tag == 'challenger':
-        return SILENT_ROUND_OVERRIDE_FOR_CHALLENGER
-    role = get_role(tag)
-    return role.prompt_block if role else ''
+    """v1.6.1: 永远返回空,等价于不注入任何角色立场到 LLM prompt。
+
+    保留参数以兼容上游调用方;tag 此后总是 None。
+    """
+    return ''
 
 
 if __name__ == '__main__':

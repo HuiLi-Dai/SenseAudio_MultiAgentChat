@@ -111,6 +111,67 @@ def get_default_position(panel_size):
     return x, y
 
 
+def _screen_containing_rect(rect):
+    """找出包含给定 rect 中心点的屏幕。多屏扩展时返回球真正所在的屏。
+    没找到(球在屏幕外)→ 返回主屏 fallback。"""
+    cx = rect.origin.x + rect.size.width / 2
+    cy = rect.origin.y + rect.size.height / 2
+    screens = NSScreen.screens() or []
+    for s in screens:
+        f = s.frame()
+        if (f.origin.x <= cx < f.origin.x + f.size.width
+                and f.origin.y <= cy < f.origin.y + f.size.height):
+            return s
+    return NSScreen.mainScreen()
+
+
+def _screen_containing_point(x, y):
+    """找出包含给定坐标点的屏幕(用于鼠标位置判定)。"""
+    screens = NSScreen.screens() or []
+    for s in screens:
+        f = s.frame()
+        if (f.origin.x <= x < f.origin.x + f.size.width
+                and f.origin.y <= y < f.origin.y + f.size.height):
+            return s
+    return NSScreen.mainScreen()
+
+
+def _screen_has_neighbor_on(side: str, self_frame, screens) -> bool:
+    """检查 self_frame 的指定 side 外面是否有另一块屏与之相邻(贴近且有共同范围)。
+    用于:tuck 时只吸附到"屏幕组合外缘",屏与屏之间的内边不允许吸附,
+    否则球被吸到内边后实际上被相邻屏挡住,无法 hover 唤出。"""
+    if self_frame is None:
+        return False
+    sx, sy = self_frame.origin.x, self_frame.origin.y
+    sw, sh = self_frame.size.width, self_frame.size.height
+    GAP_TOL = 4  # 屏间像素容差(macOS 多屏布局有时会有微小 gap)
+    for s in (screens or []):
+        f = s.frame()
+        if (f.origin.x == sx and f.origin.y == sy
+                and f.size.width == sw and f.size.height == sh):
+            continue  # 自己跳过
+        fx, fy = f.origin.x, f.origin.y
+        fw, fh = f.size.width, f.size.height
+        # 判断 f 是否覆盖 self 在指定方向上的"投影"(纵/横向有重叠)
+        if side in ('left', 'right'):
+            y_overlap = (fy < sy + sh) and (fy + fh > sy)
+            if not y_overlap:
+                continue
+            if side == 'left' and abs((fx + fw) - sx) <= GAP_TOL:
+                return True
+            if side == 'right' and abs(fx - (sx + sw)) <= GAP_TOL:
+                return True
+        else:  # top / bottom
+            x_overlap = (fx < sx + sw) and (fx + fw > sx)
+            if not x_overlap:
+                continue
+            if side == 'bottom' and abs((fy + fh) - sy) <= GAP_TOL:
+                return True
+            if side == 'top' and abs(fy - (sy + sh)) <= GAP_TOL:
+                return True
+    return False
+
+
 def is_daemon_running():
     if not PID_FILE.exists():
         return False
@@ -445,23 +506,41 @@ class FloatingButtonController(NSObject):
     def _maybeSnapAfterDrag(self, animate=True):
         """drag 结束时调用：检查是否离屏幕边缘足够近，是 → 进入 tuck 态。
 
-        判定基准是 panel 的可见 frame（含 padding）。"""
+        判定基准是 panel 的可见 frame（含 padding）。
+        多屏扩展:用球所在屏做边缘判定,且**屏之间的内边不参与吸附**
+        (避免球被 tuck 到两屏交界处,实际被相邻屏挡住、无法 hover 唤出)。"""
         if self._panel is None:
             return
-        screen = NSScreen.mainScreen()
+        wf = self._panel.frame()
+        screen = _screen_containing_rect(wf)
         if screen is None:
             return
         sf = screen.visibleFrame()
-        wf = self._panel.frame()
+        all_screens = NSScreen.screens() or []
+        sframe = screen.frame()  # 注意:邻接判定用 frame 不用 visibleFrame
 
         d_left = wf.origin.x - sf.origin.x
         d_right = (sf.origin.x + sf.size.width) - (wf.origin.x + wf.size.width)
         d_bottom = wf.origin.y - sf.origin.y
         d_top = (sf.origin.y + sf.size.height) - (wf.origin.y + wf.size.height)
 
-        nearest = min((d_left, 'left'), (d_right, 'right'),
-                      (d_bottom, 'bottom'), (d_top, 'top'),
-                      key=lambda t: t[0])
+        # 过滤候选边:跳过外侧有相邻屏的边(那是屏间内边,不该吸附)
+        candidates = []
+        for dist, side_name in [(d_left, 'left'), (d_right, 'right'),
+                                  (d_bottom, 'bottom'), (d_top, 'top')]:
+            if _screen_has_neighbor_on(side_name, sframe, all_screens):
+                continue
+            candidates.append((dist, side_name))
+
+        if not candidates:
+            # 极端情况:球所在屏四面都有相邻屏 → 不吸附,按当前位置存盘
+            self._tucked_side = None
+            self._is_revealed = False
+            self._full_origin = (wf.origin.x, wf.origin.y)
+            save_position(wf.origin.x, wf.origin.y)
+            return
+
+        nearest = min(candidates, key=lambda t: t[0])
         if nearest[0] > EDGE_SNAP_PX:
             # 不靠边 → 退出 tuck，按当前位置存盘
             self._tucked_side = None
@@ -517,17 +596,36 @@ class FloatingButtonController(NSObject):
         if self._view and self._view._mouse_down_at is not None:
             return
 
-        screen = NSScreen.mainScreen()
+        wf = self._panel.frame()
+        screen = _screen_containing_rect(wf)
         if screen is None:
             return
         sf = screen.visibleFrame()
-        wf = self._panel.frame()
 
         # 球当前的中心在屏幕坐标
         cx = wf.origin.x + wf.size.width / 2
         cy = wf.origin.y + wf.size.height / 2
 
         m = NSEvent.mouseLocation()
+        # 多屏:只有鼠标跟球在同一块屏幕时,才考虑 hover reveal
+        # (鼠标在主屏,球在副屏 → 鼠标位置不该触发副屏球的 reveal)
+        mouse_screen = _screen_containing_point(m.x, m.y)
+        if mouse_screen is not None and screen is not None:
+            try:
+                if mouse_screen.frame() != screen.frame():
+                    # 鼠标不在球的屏幕上 → 直接判定不 near
+                    self._mouse_left_at = None
+                    if self._is_revealed:
+                        tx, ty = self._tuckedPosition(self._tucked_side, sf, wf)
+                        self._panel.setFrame_display_animate_(
+                            NSMakeRect(tx, ty, wf.size.width, wf.size.height),
+                            True, True,
+                        )
+                        self._is_revealed = False
+                    return
+            except Exception:
+                pass
+
         # 距离判定按"球应该露出来的那条边"度量：
         # 比如左侧 tucked，鼠标 x 越靠近屏幕左边越算"接近"
         side = self._tucked_side
@@ -627,7 +725,8 @@ class FloatingButtonController(NSObject):
         ball_cx = wf.origin.x + wf.size.width / 2
         ball_top = wf.origin.y + wf.size.height
         ball_bottom = wf.origin.y
-        screen = NSScreen.mainScreen()
+        # 多屏:tooltip 防越界按球所在屏来算
+        screen = _screen_containing_rect(wf)
         sf = screen.visibleFrame() if screen else None
         tx = ball_cx - w / 2
         ty = ball_top + TOOLTIP_GAP - PADDING  # 减 PADDING 是因为球本体并不占满 panel

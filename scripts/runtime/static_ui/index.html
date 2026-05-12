@@ -4,6 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>SenseAudio · 智囊团</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><defs><linearGradient id='g' x1='0' y1='0' x2='1' y2='1'><stop offset='0' stop-color='%23C57766'/><stop offset='1' stop-color='%23A85F4D'/></linearGradient></defs><rect width='64' height='64' rx='14' fill='url(%23g)'/><text x='50%25' y='53%25' text-anchor='middle' dominant-baseline='middle' font-family='-apple-system,BlinkMacSystemFont,PingFang SC,sans-serif' font-size='40' font-weight='700' fill='white'>智</text></svg>">
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
@@ -61,7 +62,7 @@
         <div class="composer-row">
           <textarea id="input" placeholder="说点什么... (回车发送 / Shift+Enter 换行 / @ 提及 / 粘贴贴图)" rows="2"></textarea>
           <div class="composer-actions">
-            <button id="btn-toggle-thoughts" class="icon-btn toggle-btn" aria-label="显示/隐藏主C思考过程" data-tip="显示主C路由思考（已关闭）" aria-pressed="false">🧠</button>
+            <button id="btn-toggle-thoughts" class="icon-btn toggle-btn" aria-label="显示/隐藏首席秘书思考过程" data-tip="显示首席秘书路由思考（已关闭）" aria-pressed="false">🧠</button>
             <label class="icon-btn" aria-label="上传图片或文本文件" data-tip="上传图片或文本文件（拖入也行）">
               📎
               <input type="file" id="file-input" multiple accept="image/*,.txt,.md,.json,.csv">
@@ -90,10 +91,49 @@
           <textarea id="new-chat-topic" rows="3" placeholder="例如：帮我评估 product roadmap 的优先级"></textarea>
         </div>
         <div class="form-row">
-          <label class="checkbox-row">
-            <input type="checkbox" id="new-chat-auto-assign" checked>
-            <span>自动分配多模型（推荐）—— 让讨论更多元，每个专家走不同模型，避免观点同质化</span>
+          <label class="option-card">
+            <div class="option-card-body">
+              <div class="option-card-title">
+                <input type="checkbox" id="new-chat-auto-assign" checked>
+                <span>多模型分配</span>
+                <span class="option-card-tag">推荐</span>
+              </div>
+              <div class="option-card-desc">每位专家走不同模型，提升观点多样性。</div>
+            </div>
           </label>
+        </div>
+        <div class="form-row">
+          <div class="form-row-label">讨论强度</div>
+          <div class="mode-group" id="new-chat-mode-group">
+            <label class="option-card mode-card">
+              <div class="option-card-body">
+                <div class="option-card-title">
+                  <input type="radio" name="discussion-mode" value="quick" checked>
+                  <span>⚡ 快速</span>
+                  <span class="option-card-tag">默认</span>
+                </div>
+                <div class="option-card-desc">独立分析、直接投票。最短路径出结果。</div>
+              </div>
+            </label>
+            <label class="option-card mode-card">
+              <div class="option-card-body">
+                <div class="option-card-title">
+                  <input type="radio" name="discussion-mode" value="discuss">
+                  <span>💬 研讨</span>
+                </div>
+                <div class="option-card-desc">分析后加一轮自由讨论，可能融合多个方案的优点形成更好的决定。</div>
+              </div>
+            </label>
+            <label class="option-card mode-card">
+              <div class="option-card-body">
+                <div class="option-card-title">
+                  <input type="radio" name="discussion-mode" value="roast">
+                  <span>🔥 互怼</span>
+                </div>
+                <div class="option-card-desc">一场谁也不服谁的辩论赛，互相挑刺直到有人服输。</div>
+              </div>
+            </label>
+          </div>
         </div>
         <div class="form-row two-col">
           <div>
@@ -103,7 +143,7 @@
           <div>
             <label>已加入 Agent <span id="selected-count" class="muted">(0)</span></label>
             <ul id="selected-agents" class="agent-pool agent-pool-with-model"></ul>
-            <div class="hint muted">主C 会自动加入，无需选择 · 每位专家右侧可单独指定模型</div>
+            <div class="hint muted">首席秘书会自动加入，无需选择 · 每位专家右侧可单独指定模型</div>
           </div>
         </div>
       </div>
@@ -200,7 +240,7 @@
           <div class="form-row">
             <label>默认模型</label>
             <div id="ob-model-wrap"></div>
-            <div class="form-hint">主C 用什么模型协调讨论、出最终汇总。默认 SenseAudio S2（稳定、快、跟品牌一致）。</div>
+            <div class="form-hint">首席秘书用什么模型协调讨论、出最终汇总。默认 SenseAudio S2（稳定、快、跟品牌一致）。</div>
           </div>
         </section>
 
@@ -224,7 +264,7 @@
     </div>
   </div>
 
-  <!-- 设置：编辑首席秘书 -->
+  <!-- 设置：编辑首席秘书-->
   <div id="modal-settings" class="modal hidden">
     <div class="modal-card">
       <header class="modal-header">
@@ -268,7 +308,7 @@
         <div class="form-row">
           <label>默认模型</label>
           <div id="set-model-wrap"></div>
-          <div class="form-hint">主C 用什么模型协调讨论。默认 SenseAudio S2。</div>
+          <div class="form-hint">首席秘书用什么模型协调讨论。默认 SenseAudio S2。</div>
         </div>
       </div>
       <footer class="modal-footer">

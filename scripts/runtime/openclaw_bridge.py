@@ -6,7 +6,7 @@ OpenClaw CLI 会跑完整的 agent pipeline：
 - 工具调用循环
 - 写回 agent MEMORY
 
-代价是慢（5-15s/轮）。仅在主C 判定 mode='execute' 时使用。
+代价是慢（5-15s/轮）。仅在首席秘书判定 mode='execute' 时使用。
 
 ----
 

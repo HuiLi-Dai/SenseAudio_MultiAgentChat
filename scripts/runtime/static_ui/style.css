@@ -1,27 +1,30 @@
 :root {
-  /* 亮色主题，参考 audioclaw2：白底 + 浅灰 sidebar + 红色撞色 */
-  --bg: #ffffff;
-  --bg-elev: #f7f8fa;       /* sidebar / 输入框背景 */
-  --bg-elev-2: #efefef;     /* 列表 hover */
-  --bg-elev-3: #e8e8ea;     /* 活动项底色 */
-  --border: #ececef;
-  --border-strong: #d8d8dc;
-  --text: #1a1a1a;
-  --text-muted: #666666;
-  --text-soft: #9b9b9b;
-  --accent: #ff5757;        /* 主色：audioclaw 红 */
-  --accent-hover: #e84545;
-  --accent-soft: rgba(255, 87, 87, 0.10);
-  --accent-grad-start: #ff7e5f;
-  --accent-grad-end: #ff5757;
-  --moderator: #ff8a3d;     /* 主C 暖橙（与红主色配套） */
-  --user: #1f9d5b;          /* 用户绿 */
-  --danger: #ef4444;
-  --warn: #f59e0b;
-  --shadow: 0 1px 3px rgba(0,0,0,0.04), 0 4px 12px rgba(0,0,0,0.06);
-  --shadow-lg: 0 4px 16px rgba(0,0,0,0.08), 0 16px 48px rgba(0,0,0,0.12);
-  --radius: 12px;
-  --radius-sm: 8px;
+  /* v1.6.1 朱墙中式干净调:参考朱墙铜龙色卡(纯白 + 砖红 + 深褐 + 银灰 + charcoal)。
+     纯白主背景 = 干净的核心来源;砖红做主色但只在操作按钮 / accent 用,
+     大面积留白让红色不浮;首席秘书深褐沉稳;用户大地灰褐。 */
+  --bg: #FFFFFF;             /* 纯白主背景(色卡#3,干净的关键) */
+  --bg-elev: #FAFAFA;        /* sidebar:极淡灰白 */
+  --bg-elev-2: #F2F0EE;      /* 列表 hover:暖白 */
+  --bg-elev-3: #E5E2DE;      /* 活动项底色 */
+  --border: #ECEAE6;         /* 边框:暖灰 */
+  --border-strong: #D5D2CD;
+  --text: #3A3A4A;           /* charcoal 蓝灰(色卡#1) */
+  --text-muted: #6A6A78;
+  --text-soft: #A8A6A6;      /* 中性银灰(色卡#2) */
+  --accent: #A85F4D;         /* 主色:砖红(色卡#4,东方朱墙) */
+  --accent-hover: #8E4D3D;
+  --accent-soft: rgba(168, 95, 77, 0.10);
+  --accent-grad-start: #C57766;
+  --accent-grad-end: #A85F4D;
+  --moderator: #3D2A2A;      /* 首席秘书:深褐(色卡#5,跟主色砖红同源但更深更稳) */
+  --user: #6E5C4A;           /* 用户:大地灰褐(跟红色系协调的中性) */
+  --danger: #8E3D3D;         /* 暗深砖红(比主色更深,警示级) */
+  --warn: #D88979;           /* 桃赭(色卡#6,辅助暖色) */
+  /* 阴影底:用 charcoal,透明度低保持干净 */
+  --shadow: 0 2px 6px rgba(58, 58, 74, 0.04), 0 8px 20px rgba(58, 58, 74, 0.05);
+  --shadow-lg: 0 4px 16px rgba(58, 58, 74, 0.06), 0 24px 48px rgba(58, 58, 74, 0.08);
+  --radius: 14px;
+  --radius-sm: 10px;
 
   /* 用户可拖拽调整的尺寸 — 默认值，js 会从 localStorage 覆盖 */
   --sidebar-w: 296px;
@@ -122,7 +125,7 @@ body {
   font-size: 16px;
   font-weight: 700;
   display: flex; align-items: center; justify-content: center;
-  box-shadow: 0 4px 12px rgba(255, 87, 87, 0.28);
+  box-shadow: 0 4px 12px rgba(168, 95, 77, 0.28);
 }
 .brand-text { display: flex; flex-direction: column; line-height: 1.1; }
 .brand-title {
@@ -224,7 +227,7 @@ body {
 }
 .chat-list .item:hover .chat-item-delete { opacity: 1; }
 .chat-item-delete:hover {
-  background: rgba(239, 68, 68, 0.1);
+  background: rgba(142, 61, 61, 0.1);
   color: var(--danger);
 }
 
@@ -298,7 +301,7 @@ body {
 .icon-btn.user-settings:hover {
   color: var(--accent);
   background: var(--accent-soft);
-  border-color: rgba(255, 87, 87, 0.35);
+  border-color: rgba(168, 95, 77, 0.35);
 }
 /* 设置按钮的 tooltip 也要提一下 z-index 防止被别的层级压住 */
 .icon-btn.user-settings[data-tip]::after {
@@ -375,6 +378,40 @@ body {
   /* 给一个最小宽度，避免被 .left 完全挤没 */
   flex-shrink: 0;
 }
+
+/* chat-header 内的操作按钮:统一"白字 + 深底"风格,按语义分 3 个深度。
+   覆盖全局 .btn-secondary/.btn-warn 的浅色版本,只在 chat-header 内生效。 */
+.chat-header .actions .btn-secondary {
+  background: var(--text);             /* charcoal 黑底 */
+  color: #fff;
+  border: none;
+  padding: 7px 14px;
+  font-weight: 500;
+}
+.chat-header .actions .btn-secondary:hover {
+  background: #2A2A38;                 /* 更深 */
+  border-color: transparent;
+}
+.chat-header .actions .btn-warn {
+  background: var(--accent);           /* 主色砖红 — 主操作语义 */
+  color: #fff;
+  border: none;
+  padding: 7px 14px;
+  font-weight: 500;
+}
+.chat-header .actions .btn-warn:hover {
+  background: var(--accent-hover);
+  opacity: 1;
+}
+.chat-header .actions .btn-danger {
+  background: var(--danger);           /* 暗深砖红 — 危险语义 */
+  color: #fff;
+  padding: 7px 14px;
+  font-weight: 500;
+}
+.chat-header .actions .btn-danger:hover {
+  background: #6E2F2F;
+}
 @media (max-width: 720px) {
   .chat-header { padding: 12px 16px; }
   .chat-header .actions {
@@ -397,6 +434,178 @@ body {
   display: flex;
   align-items: center;
   justify-content: center;
+}
+
+/* sticky-bottom: 用户上滑后弹出的"⬇N 条新消息"按钮.
+   定位用 fixed,通过 JS 计算 top/left 跟随 messages 容器底部. */
+.new-msg-indicator {
+  position: fixed;
+  z-index: 1000;
+  padding: 8px 16px;
+  background: var(--accent);
+  color: #fff;
+  border: none;
+  border-radius: 18px;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
+  transition: opacity 0.2s, transform 0.2s;
+  user-select: none;
+}
+.new-msg-indicator:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.2);
+}
+.new-msg-indicator.hidden {
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* === Debate utterance chip (v1.6.1) ===
+   "[支持 C#]" 标记在辩论发言末尾,渲染成醒目 chip 让用户一眼看到立场 */
+.debate-cid-chip {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 2px 8px;
+  background: var(--accent-soft);
+  color: var(--accent-hover);
+  border-radius: 10px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+/* === Panel meta-view (v1.6) === */
+/* 首席秘书的 panel 改成 meta 视图(分布/异议焦点/改投等聚合洞察),原文进 <details> 折叠 */
+.panel-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 4px 0;
+}
+.meta-stats-row {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.meta-stat {
+  flex: 1;
+  min-width: 140px;
+  padding: 10px 14px;
+  background: var(--bg-elev-2);
+  border-radius: 8px;
+  border: 1px solid var(--border);
+}
+.meta-stat-label {
+  font-size: 11px;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+}
+.meta-stat-value {
+  font-size: 22px;
+  font-weight: 600;
+  color: var(--text);
+  margin: 2px 0;
+}
+.meta-stat-hint {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+.meta-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.meta-section-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--accent);
+}
+.meta-objection-row {
+  padding: 8px 10px;
+  background: rgba(61, 42, 42, 0.08);
+  border-left: 3px solid var(--moderator);
+  border-radius: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.meta-objection-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.meta-objection-text {
+  font-size: 13px;
+  color: var(--text);
+  line-height: 1.5;
+}
+.meta-empty-line {
+  padding: 6px 10px;
+  font-size: 13px;
+  color: var(--text-muted);
+  font-style: italic;
+}
+.meta-accept-line {
+  font-size: 12px;
+  color: var(--text-muted);
+  padding: 4px 0;
+}
+.meta-overview-list {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.meta-overview-list li { font-size: 13px; line-height: 1.5; }
+.meta-overview-agent {
+  font-weight: 500;
+  color: var(--text);
+  margin-right: 6px;
+}
+.meta-overview-text { color: var(--text-muted); }
+.meta-contested-list {
+  margin: 0;
+  padding-left: 18px;
+}
+.meta-contested-list li { font-size: 13px; color: var(--text-muted); }
+
+/* 折叠原文 */
+.panel-fold {
+  border-top: 1px dashed var(--border);
+  padding-top: 10px;
+  margin-top: 4px;
+}
+.panel-fold-summary {
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--text-muted);
+  user-select: none;
+  padding: 4px 0;
+  list-style: none;
+}
+.panel-fold-summary::-webkit-details-marker { display: none; }
+.panel-fold-summary::before {
+  content: '▶';
+  display: inline-block;
+  margin-right: 6px;
+  font-size: 9px;
+  transition: transform 0.15s;
+}
+.panel-fold[open] .panel-fold-summary::before {
+  transform: rotate(90deg);
+}
+.panel-fold-summary:hover { color: var(--accent); }
+.panel-fold > div {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+  padding-left: 14px;
+  border-left: 2px solid var(--border);
 }
 
 .empty-tip {
@@ -441,7 +650,7 @@ body {
 }
 
 .msg.from-moderator .avatar {
-  background: linear-gradient(135deg, #ffb070, #ff8a3d);
+  background: linear-gradient(135deg, #A85F4D, #3D2A2A);
   color: white;
   border-color: transparent;
 }
@@ -451,13 +660,13 @@ body {
   border-color: transparent;
 }
 .msg.from-system .avatar {
-  background: linear-gradient(135deg, #fbbf24, #f59e0b);
+  background: linear-gradient(135deg, #E8B59E, #D88979);
   color: white;
   border-color: transparent;
 }
 /* agent fallback：根据 agent id 哈希出柔和渐变 */
 .msg.from-agent .avatar {
-  background: linear-gradient(135deg, #c0c4cc, #8e9099);
+  background: linear-gradient(135deg, #D5DAE0, #B8C0CA);
   color: white;
   border-color: transparent;
 }
@@ -491,23 +700,23 @@ body {
   border-color: var(--accent);
 }
 .msg.from-moderator .bubble {
-  border: 1px solid rgba(249, 115, 22, 0.35);
-  background: rgba(249, 115, 22, 0.05);
+  border: 1px solid rgba(61, 42, 42, 0.35);
+  background: rgba(61, 42, 42, 0.05);
 }
 .msg.from-system .bubble {
-  background: rgba(245, 158, 11, 0.08);
-  border: 1px solid rgba(245, 158, 11, 0.3);
+  background: rgba(216, 137, 121, 0.08);
+  border: 1px solid rgba(216, 137, 121, 0.3);
   font-size: 13px;
   color: var(--text);
 }
 .msg.kind-final_summary .bubble {
-  background: linear-gradient(135deg, rgba(255, 87, 87, 0.06), rgba(16, 185, 129, 0.05));
-  border: 1px solid rgba(16, 185, 129, 0.4);
+  background: linear-gradient(135deg, rgba(168, 95, 77, 0.06), rgba(110, 92, 74, 0.05));
+  border: 1px solid rgba(110, 92, 74, 0.4);
   font-size: 14px;
 }
 .msg.kind-vote_request .bubble {
   background: var(--accent-soft);
-  border: 1px solid rgba(255, 87, 87, 0.4);
+  border: 1px solid rgba(168, 95, 77, 0.4);
 }
 .msg.mode-execute .bubble::before {
   content: "⚙️ 执行模式";
@@ -519,7 +728,7 @@ body {
 }
 
 .msg .mention {
-  background: rgba(255, 87, 87, 0.12);
+  background: rgba(168, 95, 77, 0.12);
   color: var(--accent);
   padding: 1px 6px;
   border-radius: 5px;
@@ -703,7 +912,7 @@ body {
   color: var(--text);
 }
 .mention-dropdown .item .name .match {
-  background: rgba(255, 87, 87, 0.18);
+  background: rgba(168, 95, 77, 0.18);
   color: var(--accent-hover);
   font-weight: 600;
   border-radius: 3px;
@@ -735,7 +944,7 @@ body {
   width: 7px; height: 7px;
   background: var(--accent);
   border-radius: 50%;
-  box-shadow: 0 0 6px rgba(255, 87, 87, 0.5);
+  box-shadow: 0 0 6px rgba(168, 95, 77, 0.5);
   z-index: 1;
 }
 
@@ -745,8 +954,8 @@ body {
   opacity: 0.9;
 }
 .msg.kind-thought .bubble {
-  background: rgba(102, 102, 102, 0.05);
-  border: 1px dashed rgba(102, 102, 102, 0.35);
+  background: rgba(107, 114, 128, 0.05);
+  border: 1px dashed rgba(107, 114, 128, 0.35);
   font-size: 13px;
   color: var(--text-muted);
   font-style: italic;
@@ -800,7 +1009,7 @@ button { font-family: inherit; }
 
 .btn-warn {
   background: var(--warn);
-  color: #1a1a1a;
+  color: #3A3A4A;
   border: none;
   padding: 6px 12px;
   border-radius: 6px;
@@ -821,7 +1030,7 @@ button { font-family: inherit; }
 
 /* 停止按钮（VSCode 风格，发送按钮在 running 时切换为这个） */
 .btn-stop {
-  background: linear-gradient(135deg, var(--danger), #ff8a8a);
+  background: linear-gradient(135deg, var(--danger), #D29A8E);
   color: white;
   border: none;
   padding: 8px 16px;
@@ -950,7 +1159,7 @@ button { font-family: inherit; }
 }
 
 .form-row {
-  margin-bottom: 16px;
+  margin-bottom: 12px;
 }
 .form-row label {
   display: block;
@@ -1037,7 +1246,7 @@ button { font-family: inherit; }
 .onboarding-header {
   padding: 24px 28px;
   border-bottom: 1px solid var(--border);
-  background: linear-gradient(135deg, rgba(255, 87, 87, 0.06), rgba(255, 138, 61, 0.05));
+  background: linear-gradient(135deg, rgba(168, 95, 77, 0.06), rgba(61, 42, 42, 0.05));
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
@@ -1099,7 +1308,7 @@ button { font-family: inherit; }
   font-size: 48px;
   text-align: center;
   margin-bottom: 16px;
-  filter: drop-shadow(0 4px 12px rgba(255, 87, 87, 0.25));
+  filter: drop-shadow(0 4px 12px rgba(168, 95, 77, 0.25));
 }
 
 .onboarding-step h2 {
@@ -1130,8 +1339,8 @@ button { font-family: inherit; }
   gap: 8px;
   align-items: flex-start;
   padding: 10px 12px;
-  background: rgba(255, 87, 87, 0.06);
-  border: 1px solid rgba(255, 87, 87, 0.18);
+  background: rgba(168, 95, 77, 0.06);
+  border: 1px solid rgba(168, 95, 77, 0.18);
   border-radius: 8px;
   font-size: 13px;
   line-height: 1.45;
@@ -1230,7 +1439,7 @@ button { font-family: inherit; }
 .seg-control label input:checked + span {
   background: linear-gradient(135deg, var(--accent), var(--accent-hover));
   color: #fff;
-  box-shadow: 0 2px 6px rgba(255, 87, 87, 0.35);
+  box-shadow: 0 2px 6px rgba(168, 95, 77, 0.35);
 }
 
 .avatar-row .avatar-uploader {
@@ -1241,7 +1450,7 @@ button { font-family: inherit; }
 .avatar-preview {
   width: 64px; height: 64px;
   border-radius: 50%;
-  background: linear-gradient(135deg, #ffb070, #ff8a3d);
+  background: linear-gradient(135deg, #A85F4D, #3D2A2A);
   color: white;
   font-weight: 700;
   font-size: 24px;
@@ -1263,9 +1472,9 @@ button { font-family: inherit; }
 .form-warn {
   margin-top: 8px;
   padding: 8px 12px;
-  background: rgba(245, 158, 11, 0.08);
-  border: 1px solid rgba(245, 158, 11, 0.35);
-  color: #b45309;
+  background: rgba(216, 137, 121, 0.08);
+  border: 1px solid rgba(216, 137, 121, 0.35);
+  color: #C68A55;
   font-size: 12.5px;
   border-radius: 6px;
   line-height: 1.45;
@@ -1309,9 +1518,9 @@ button { font-family: inherit; }
   transform: translateX(0);
 }
 .toast-error {
-  background: rgba(239, 68, 68, 0.06);
-  border-color: rgba(239, 68, 68, 0.4);
-  color: #b91c1c;
+  background: rgba(142, 61, 61, 0.06);
+  border-color: rgba(142, 61, 61, 0.4);
+  color: #8E3D3D;
 }
 .toast-info { border-color: var(--accent); color: var(--accent-hover); }
 
@@ -1337,6 +1546,13 @@ button { font-family: inherit; }
 }
 .model-select:hover { border-color: var(--border-strong); }
 .model-select:focus { outline: none; border-color: var(--accent); }
+.model-select:disabled {
+  background: var(--bg-elev-2);
+  color: var(--text-muted);
+  cursor: not-allowed;
+  border-color: var(--border);
+}
+.model-select:disabled:hover { border-color: var(--border); }
 
 /* 新建群聊弹窗：已选 agent 列表行 (含模型下拉) */
 .agent-pool.agent-pool-with-model li.sel-agent-row {
@@ -1362,11 +1578,93 @@ button { font-family: inherit; }
   padding: 8px 10px;
   border-radius: 8px;
   background: var(--accent-soft);
-  border: 1px dashed rgba(255, 87, 87, 0.35);
+  border: 1px dashed rgba(168, 95, 77, 0.35);
   font-size: 13px;
   color: var(--text);
 }
 .checkbox-row input[type=checkbox] { flex-shrink: 0; cursor: pointer; }
+
+/* 表单行的小标题(讨论强度等)*/
+.form-row-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  margin-bottom: 6px;
+}
+
+/* 三模式选择组:radio + option-card 横排 */
+.mode-group {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1fr;
+  gap: 10px;
+}
+.mode-card .option-card-desc {
+  font-size: 12px;
+  line-height: 1.45;
+}
+@media (max-width: 720px) {
+  .mode-group { grid-template-columns: 1fr; }
+}
+
+/* 新建群聊 modal 的选项卡片（多模型分配 / 三模式选择）
+   v2 结构:input 进入 option-card-title 内部,跟标题文字真同行 */
+.option-card {
+  display: block;             /* 不再 flex,因为 input 现在在 title 内 */
+  cursor: pointer;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  transition: border-color 0.15s, background 0.15s, box-shadow 0.15s;
+}
+.option-card:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-elev-2);
+}
+.option-card:has(input:checked) {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  box-shadow: 0 1px 4px rgba(168, 95, 77, 0.08);
+}
+.option-card input[type=checkbox],
+.option-card input[type=radio] {
+  flex-shrink: 0;
+  margin: 0;                  /* 重置 native margin */
+  width: 15px;
+  height: 15px;
+  cursor: pointer;
+  accent-color: var(--accent);
+  vertical-align: middle;
+}
+.option-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.option-card-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  line-height: 1.3;
+}
+.option-card-desc {
+  font-size: 12px;
+  color: var(--text-muted);
+  line-height: 1.4;
+}
+.option-card-tag {
+  display: inline-block;
+  padding: 1px 7px;
+  font-size: 11px;
+  font-weight: 500;
+  background: var(--accent);
+  color: #fff;
+  border-radius: 4px;
+}
 
 /* 邀请弹窗：每行带模型下拉 + 邀请按钮 */
 .invite-row {
@@ -1402,8 +1700,8 @@ button { font-family: inherit; }
 .member-chip .member-role-badge {
   margin-left: 6px;
   padding: 1px 5px;
-  background: rgba(249, 115, 22, 0.12);
-  border: 1px solid rgba(249, 115, 22, 0.35);
+  background: rgba(61, 42, 42, 0.12);
+  border: 1px solid rgba(61, 42, 42, 0.35);
   color: var(--moderator);
   border-radius: 4px;
   font-size: 11px;
@@ -1411,12 +1709,12 @@ button { font-family: inherit; }
   user-select: none;
 }
 
-/* 立场快照气泡 — 主C 在 silent round 后发的 */
+/* 立场快照气泡 — 首席秘书在 silent round 后发的 */
 .msg.kind-position_snapshot .bubble {
   background: linear-gradient(135deg,
-    rgba(255, 138, 61, 0.05),
-    rgba(255, 87, 87, 0.04));
-  border: 1px solid rgba(255, 138, 61, 0.32);
+    rgba(61, 42, 42, 0.05),
+    rgba(168, 95, 77, 0.04));
+  border: 1px solid rgba(61, 42, 42, 0.32);
 }
 .position-snapshot { display: flex; flex-direction: column; gap: 10px; }
 .position-snapshot-title {
@@ -1442,10 +1740,10 @@ button { font-family: inherit; }
 .position-role-tag {
   font-size: 11px;
   padding: 1px 6px;
-  background: rgba(249, 115, 22, 0.10);
+  background: rgba(61, 42, 42, 0.10);
   color: var(--moderator);
   border-radius: 4px;
-  border: 1px solid rgba(249, 115, 22, 0.30);
+  border: 1px solid rgba(61, 42, 42, 0.30);
 }
 .position-field {
   font-size: 12.5px;
@@ -1478,15 +1776,15 @@ button { font-family: inherit; }
 }
 .initial-position { display: flex; flex-direction: column; gap: 3px; }
 
-/* v1.3 流水线汇总气泡（proposal_panel / analysis_panel / vote_panel）— 主C 发的 */
+/* v1.3 流水线汇总气泡（proposal_panel / analysis_panel / vote_panel）— 首席秘书发的 */
 .msg.kind-proposal_panel .bubble,
 .msg.kind-analysis_panel .bubble,
 .msg.kind-vote_panel .bubble,
 .msg.kind-consolidated_panel .bubble {
   background: linear-gradient(135deg,
-    rgba(255, 138, 61, 0.05),
-    rgba(255, 87, 87, 0.04));
-  border: 1px solid rgba(255, 138, 61, 0.32);
+    rgba(61, 42, 42, 0.05),
+    rgba(168, 95, 77, 0.04));
+  border: 1px solid rgba(61, 42, 42, 0.32);
 }
 
 /* v1.4 — consolidated_panel 特有元素 */
@@ -1495,13 +1793,13 @@ button { font-family: inherit; }
   color: var(--text-muted);
   font-style: italic;
   padding: 8px 10px;
-  background: rgba(255, 138, 61, 0.05);
-  border-left: 3px solid rgba(255, 138, 61, 0.5);
+  background: rgba(61, 42, 42, 0.05);
+  border-left: 3px solid rgba(61, 42, 42, 0.5);
   border-radius: 0 4px 4px 0;
   margin-bottom: 8px;
 }
 .consolidated-row {
-  border-color: rgba(255, 138, 61, 0.4);
+  border-color: rgba(61, 42, 42, 0.4);
 }
 .consolidated-cid {
   background: var(--moderator);
@@ -1535,15 +1833,15 @@ button { font-family: inherit; }
   margin-left: 6px;
 }
 .revision-revised {
-  background: linear-gradient(90deg, #10b981, #06a3b9);
+  background: linear-gradient(90deg, #6E5C4A, #A85F4D);
   color: #fff;
 }
 
 /* v1.5 — merge review (单条 + panel) */
 .msg.kind-review .bubble,
 .msg.kind-merge_review_panel .bubble {
-  background: rgba(16, 185, 129, 0.04);
-  border: 1px solid rgba(16, 185, 129, 0.32);
+  background: rgba(110, 92, 74, 0.04);
+  border: 1px solid rgba(110, 92, 74, 0.32);
 }
 .review-head {
   display: flex;
@@ -1554,19 +1852,19 @@ button { font-family: inherit; }
 .review-accept-tag {
   font-size: 11px;
   padding: 1px 6px;
-  background: rgba(16, 185, 129, 0.12);
-  color: #10b981;
+  background: rgba(110, 92, 74, 0.12);
+  color: #6E5C4A;
   border-radius: 4px;
-  border: 1px solid rgba(16, 185, 129, 0.4);
+  border: 1px solid rgba(110, 92, 74, 0.4);
   font-weight: 500;
 }
 .review-objection-tag {
   font-size: 11px;
   padding: 1px 6px;
-  background: rgba(239, 68, 68, 0.10);
+  background: rgba(142, 61, 61, 0.10);
   color: var(--danger);
   border-radius: 4px;
-  border: 1px solid rgba(239, 68, 68, 0.4);
+  border: 1px solid rgba(142, 61, 61, 0.4);
   font-weight: 500;
 }
 .review-error-tag {
@@ -1591,7 +1889,7 @@ button { font-family: inherit; }
   flex-wrap: wrap;
 }
 
-/* v1.5 — review_decisions (主C v2 修订时对各异议的处理) */
+/* v1.5 — review_decisions (首席秘书v2 修订时对各异议的处理) */
 .review-decisions {
   margin-top: 10px;
   padding: 8px 10px;
@@ -1625,15 +1923,15 @@ button { font-family: inherit; }
   font-weight: 500;
 }
 .review-decision-tag.rd-accepted {
-  background: rgba(16, 185, 129, 0.12);
-  color: #10b981;
+  background: rgba(110, 92, 74, 0.12);
+  color: #6E5C4A;
 }
 .review-decision-tag.rd-rejected {
-  background: rgba(239, 68, 68, 0.10);
+  background: rgba(142, 61, 61, 0.10);
   color: var(--danger);
 }
 .review-decision-tag.rd-other {
-  background: rgba(249, 115, 22, 0.10);
+  background: rgba(61, 42, 42, 0.10);
   color: var(--moderator);
 }
 .review-decision-expl {
@@ -1678,10 +1976,10 @@ button { font-family: inherit; }
 .vote-changed {
   font-size: 11px;
   padding: 1px 6px;
-  background: rgba(16, 185, 129, 0.10);
-  color: #10b981;
+  background: rgba(110, 92, 74, 0.10);
+  color: #6E5C4A;
   border-radius: 4px;
-  border: 1px solid rgba(16, 185, 129, 0.28);
+  border: 1px solid rgba(110, 92, 74, 0.28);
 }
 
 /* vote_panel 票数横向条形 */

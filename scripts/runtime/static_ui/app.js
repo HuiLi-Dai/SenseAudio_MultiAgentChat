@@ -13,7 +13,12 @@ const state = {
   // 模型清单：[{id, name, family, badge, description}, ...]，boot 时从 /api/models 拿
   models: [],
   defaultModeratorModel: 'senseaudio-s2',
+  // sticky-bottom 滚动:用户主动上滑后,新消息进来不抢焦点,只累计 counter 显示"⬇N 条"按钮
+  userScrolledUp: false,
+  newMessageCount: 0,
 };
+
+const SCROLL_STICKY_THRESHOLD_PX = 80;  // 距底 ≤80px 视为"在底部"
 
 // ================ API helpers ================
 
@@ -109,7 +114,7 @@ function renderModelSelect({ value = '', includeAuto = false, includeInherit = t
   return sel;
 }
 
-// 主C 专用 — "跟随全局"在主C 这里没意义,因为主C 默认就是 senseaudio-s2 而不是
+// 首席秘书专用 — "跟随全局"在首席秘书这里没意义,因为首席秘书默认就是 senseaudio-s2 而不是
 // audioclaw 当前模型;空值显示成"默认（SenseAudio S2）",而不是"跟随 audioclaw 全局"
 function renderSecretaryModelSelect(currentValue = '') {
   const sel = el('select', { class: 'model-select' });
@@ -229,11 +234,11 @@ function fmtChatTime(ts) {
 // ---- 群聊头部 member chip 的模型徽章 ----
 
 function _renderMemberModelLabel(member) {
-  // 主C：固定显示"S · SenseAudio S2"那样的家族缩写（来自秘书 effective_model）
+  // 首席秘书：固定显示"S · SenseAudio S2"那样的家族缩写（来自秘书 effective_model）
   if (member.is_moderator) {
     const id = (state.secretary && state.secretary.effective_model) || state.defaultModeratorModel;
     const m = state.models.find(x => x.id === id);
-    return m ? `${m.badge} · ${m.name}` : '主C';
+    return m ? `${m.badge} · ${m.name}` : '首席秘书';
   }
   // 专家：有 override 就显示其家族；没有就 "跟随全局"
   if (member.model_info && member.model_info.id) {
@@ -256,7 +261,7 @@ function openMemberModelPopover(anchor, member) {
       });
 
   const note = isModerator
-    ? '主C 模型在「左下角设置」里改更省事，这里只快速覆盖一次。'
+    ? '首席秘书模型在「左下角设置」里改更省事，这里只快速覆盖一次。'
     : '改完立即生效，下一轮该 agent 就用新模型。';
 
   const pop = el('div', { class: 'model-popover' },
@@ -283,7 +288,7 @@ function openMemberModelPopover(anchor, member) {
     const newVal = sel.value || '';
     try {
       if (isModerator) {
-        // 主C 走秘书 endpoint
+        // 首席秘书走秘书 endpoint
         await api.post('/api/secretary', { model_id: newVal,
           name: state.secretary?.name || '',
           gender: state.secretary?.gender || 'neutral',
@@ -327,7 +332,7 @@ function renderChatHeader() {
   const members = el('div', { class: 'members' });
   for (const m of c.members) {
     const chip = el('span', { class: 'member-chip' }, m.name);
-    // 对抗角色 badge（只在专家上,主C 永远不带）
+    // 对抗角色 badge（只在专家上,首席秘书永远不带）
     if (m.role_info && m.role_info.tag) {
       chip.appendChild(el('span', {
         class: 'member-role-badge',
@@ -336,7 +341,7 @@ function renderChatHeader() {
         },
       }, m.role_info.badge));
     }
-    // 模型徽章 — 主C 用 secretary 默认；专家用 model_override，没设就显示"全局"
+    // 模型徽章 — 首席秘书用 secretary 默认；专家用 model_override，没设就显示"全局"
     const badge = el('span', {
       class: 'member-model-badge',
       title: '点击修改模型',
@@ -384,7 +389,12 @@ function renderMessages() {
   for (const m of state.messages) {
     box.appendChild(renderMessageEl(m));
   }
-  scrollToBottom();
+  // 切换 chat 等同重新进入,清掉 sticky 状态;首次渲染肯定要落底
+  state.userScrolledUp = false;
+  state.newMessageCount = 0;
+  updateNewMsgIndicator();
+  attachMessagesScrollListener();
+  scrollToBottom(true);
 }
 
 // 8 套柔和渐变（红/橙/黄/绿/青/蓝/紫/粉），按 agent_id 哈希映射 → 同一个 agent 永远同色
@@ -443,7 +453,7 @@ function buildAvatarEl(senderId, senderName, isUser, isMod, isSys) {
   return avatar;
 }
 
-// 立场快照（主C 在 silent round 后发布）— 结构化卡片视图
+// 立场快照（首席秘书在 silent round 后发布）— 结构化卡片视图
 function renderPositionSnapshotBody(positions) {
   const wrap = el('div', { class: 'position-snapshot' });
   wrap.appendChild(el('div', { class: 'position-snapshot-title' },
@@ -544,7 +554,7 @@ function renderVoteBallotBody(v) {
   return wrap;
 }
 
-// v1.4/v1.5 — consolidated_panel: 主C 合并同源方案的汇总气泡 (有 revision 标记)
+// v1.4/v1.5 — consolidated_panel: 首席秘书合并同源方案的汇总气泡 (有 revision 标记)
 function renderConsolidatedPanelBody(extra) {
   const consolidated = extra.consolidated || [];
   const reasoning = extra.merge_reasoning || '';
@@ -552,15 +562,15 @@ function renderConsolidatedPanelBody(extra) {
   const reviewDecisions = extra.review_decisions || [];
   const wrap = el('div', { class: 'position-snapshot' });
   const titleText = revision === 'revised'
-    ? `修订版 — 主C 已根据审查异议调整为 ${consolidated.length} 个共识方向`
-    : `初版 — 主C 把原始方案合并为 ${consolidated.length} 个共识方向(等待 agent 审查)`;
+    ? `修订版 — 首席秘书已根据审查异议调整为 ${consolidated.length} 个共识方向`
+    : `初版 — 首席秘书把原始方案合并为 ${consolidated.length} 个共识方向(等待 agent 审查)`;
   wrap.appendChild(el('div', { class: 'position-snapshot-title' }, titleText));
   if (revision === 'revised') {
     wrap.appendChild(el('span', { class: 'revision-badge revision-revised' }, 'v2 修订版'));
   }
   if (reasoning) {
     wrap.appendChild(el('div', { class: 'consolidate-reasoning' },
-      `主C 合并思路：${reasoning}`));
+      `首席秘书合并思路：${reasoning}`));
   }
   for (const c of consolidated) {
     const row = el('div', { class: 'position-row consolidated-row' });
@@ -578,11 +588,11 @@ function renderConsolidatedPanelBody(extra) {
     row.appendChild(mergedRow);
     wrap.appendChild(row);
   }
-  // v2 时附带"主C 对各 agent 异议的处理"
+  // v2 时附带"首席秘书对各 agent 异议的处理"
   if (revision === 'revised' && reviewDecisions.length) {
     const decisionsWrap = el('div', { class: 'review-decisions' });
     decisionsWrap.appendChild(el('div', { class: 'review-decisions-title' },
-      '主C 对异议的处理'));
+      '首席秘书对异议的处理'));
     for (const rd of reviewDecisions) {
       const cls = (rd.decision || '').includes('采纳') ? 'rd-accepted' :
                   (rd.decision || '').includes('驳回') ? 'rd-rejected' : 'rd-other';
@@ -612,30 +622,87 @@ function renderReviewBody(extra) {
 }
 
 // v1.5 — 合并审查汇总气泡
-function renderMergeReviewPanelBody(reviews, objectionCount) {
-  const acceptCount = reviews.filter(r => r.accept && !r.error).length;
-  const wrap = el('div', { class: 'position-snapshot' });
-  wrap.appendChild(el('div', { class: 'position-snapshot-title' },
-    `各专家独立审查主C 的合并 — ${acceptCount} 位接受 / ${objectionCount} 位提出异议`));
+// ---------- Panel meta-view helpers (v1.6) ----------
+// 设计:每个 agent 的产出已经作为单独 bubble 流式展示;首席秘书的 panel 不再复述原文,
+// 改成"meta 视图"——展示分布/差异/异议焦点等聚合洞察,原文进 <details> 折叠。
+
+function _makeFoldDetails(summary, contentEl) {
+  const det = el('details', { class: 'panel-fold' });
+  det.appendChild(el('summary', { class: 'panel-fold-summary' }, summary));
+  det.appendChild(contentEl);
+  return det;
+}
+
+function _statBlock(label, value, hint) {
+  const b = el('div', { class: 'meta-stat' });
+  b.appendChild(el('div', { class: 'meta-stat-label' }, label));
+  b.appendChild(el('div', { class: 'meta-stat-value' }, String(value)));
+  if (hint) b.appendChild(el('div', { class: 'meta-stat-hint' }, hint));
+  return b;
+}
+
+function _renderMergeReviewMeta(reviews, objectionCount) {
+  const ok = reviews.filter(r => !r.error);
+  const accepted = ok.filter(r => r.accept);
+  const objected = ok.filter(r => !r.accept);
+  const meta = el('div', { class: 'panel-meta' });
+
+  // 1) 顶部统计条
+  const stats = el('div', { class: 'meta-stats-row' });
+  stats.appendChild(_statBlock('接受合并', accepted.length, `共 ${ok.length} 位审查`));
+  stats.appendChild(_statBlock('提出异议', objected.length || objectionCount,
+    objected.length ? '首席秘书将基于异议修订合并' : '本轮无异议'));
+  meta.appendChild(stats);
+
+  // 2) 异议焦点(只列异议方,这才是用户需要快速看到的)
+  if (objected.length) {
+    const focus = el('div', { class: 'meta-section' });
+    focus.appendChild(el('div', { class: 'meta-section-title' }, '⚡ 异议焦点'));
+    for (const r of objected) {
+      const row = el('div', { class: 'meta-objection-row' });
+      const head = el('div', { class: 'meta-objection-head' });
+      head.appendChild(el('span', { class: 'position-agent' }, r.agent_name));
+      const rt = _renderRoleTag(r.role);
+      if (rt) head.appendChild(rt);
+      row.appendChild(head);
+      if (r.review_text) row.appendChild(el('div', { class: 'meta-objection-text' }, r.review_text));
+      focus.appendChild(row);
+    }
+    meta.appendChild(focus);
+  } else {
+    meta.appendChild(el('div', { class: 'meta-empty-line' }, '✓ 全员接受当前合并方案,直接进入交叉分析阶段'));
+  }
+
+  // 3) 接受方名单(扁平文本,不展开)
+  if (accepted.length) {
+    meta.appendChild(el('div', { class: 'meta-accept-line' },
+      `接受方:${accepted.map(r => r.agent_name).join('、')}`));
+  }
+
+  // 4) 折叠原文
+  const rawWrap = el('div');
   for (const r of reviews) {
     const row = el('div', { class: 'position-row review-row' });
     const head = el('div', { class: 'position-head' });
     head.appendChild(el('span', { class: 'position-agent' }, r.agent_name));
     const rt = _renderRoleTag(r.role);
     if (rt) head.appendChild(rt);
-    if (r.error) {
-      head.appendChild(el('span', { class: 'review-error-tag' }, '[未响应]'));
-    } else if (r.accept) {
-      head.appendChild(el('span', { class: 'review-accept-tag' }, '✓ 接受'));
-    } else {
-      head.appendChild(el('span', { class: 'review-objection-tag' }, '✕ 异议'));
-    }
+    if (r.error) head.appendChild(el('span', { class: 'review-error-tag' }, '[未响应]'));
+    else if (r.accept) head.appendChild(el('span', { class: 'review-accept-tag' }, '✓ 接受'));
+    else head.appendChild(el('span', { class: 'review-objection-tag' }, '✕ 异议'));
     row.appendChild(head);
-    if (r.review_text) {
-      row.appendChild(el('div', { class: 'review-text' }, r.review_text));
-    }
-    wrap.appendChild(row);
+    if (r.review_text) row.appendChild(el('div', { class: 'review-text' }, r.review_text));
+    rawWrap.appendChild(row);
   }
+  meta.appendChild(_makeFoldDetails(`查看 ${reviews.length} 份审查原文`, rawWrap));
+
+  return meta;
+}
+
+function renderMergeReviewPanelBody(reviews, objectionCount) {
+  const wrap = el('div', { class: 'position-snapshot' });
+  wrap.appendChild(el('div', { class: 'position-snapshot-title' }, '审查阶段汇总'));
+  wrap.appendChild(_renderMergeReviewMeta(reviews, objectionCount));
   return wrap;
 }
 
@@ -657,9 +724,35 @@ function _renderRoleTag(roleTag) {
 }
 
 function renderProposalPanelBody(proposals) {
+  const ok = proposals.filter(p => !p.error);
   const wrap = el('div', { class: 'position-snapshot' });
-  wrap.appendChild(el('div', { class: 'position-snapshot-title' },
-    `各专家独立产出方案（共 ${proposals.length} 位，无相互锚定）`));
+  wrap.appendChild(el('div', { class: 'position-snapshot-title' }, '提案阶段汇总'));
+
+  const meta = el('div', { class: 'panel-meta' });
+  // 统计条:只展示"独立提案数"。v1.6.1 关掉了"角色注入"机制 — sealed parallel
+  // 下不存在社交锚定,角色注入反而强加立场污染客观判断,故移除该 stat。
+  const stats = el('div', { class: 'meta-stats-row' });
+  stats.appendChild(_statBlock('独立提案', ok.length,
+    proposals.length > ok.length ? `${proposals.length - ok.length} 位未响应` : '彼此不可见'));
+  meta.appendChild(stats);
+
+  // 2) 概览列表 — 只取每个 agent 的 summary 一行,不复述完整字段(原文已是单独 bubble)
+  if (ok.length) {
+    const overview = el('div', { class: 'meta-section' });
+    overview.appendChild(el('div', { class: 'meta-section-title' }, '📋 方案速览'));
+    const ul = el('ul', { class: 'meta-overview-list' });
+    for (const p of ok) {
+      const li = el('li', {});
+      li.appendChild(el('span', { class: 'meta-overview-agent' }, p.agent_name + ':'));
+      li.appendChild(el('span', { class: 'meta-overview-text' }, p.summary || '(未给出)'));
+      ul.appendChild(li);
+    }
+    overview.appendChild(ul);
+    meta.appendChild(overview);
+  }
+
+  // 3) 折叠原文(关键选择 + 为什么)
+  const rawWrap = el('div');
   for (const p of proposals) {
     const row = el('div', { class: 'position-row' });
     const head = el('div', { class: 'position-head' });
@@ -667,24 +760,87 @@ function renderProposalPanelBody(proposals) {
     const rt = _renderRoleTag(p.role);
     if (rt) head.appendChild(rt);
     row.appendChild(head);
-    if (p.error) {
-      row.appendChild(el('div', { class: 'position-error' }, `[未响应] ${p.error}`));
-    } else {
+    if (p.error) row.appendChild(el('div', { class: 'position-error' }, `[未响应] ${p.error}`));
+    else {
       row.appendChild(_pField('方案', p.summary));
       row.appendChild(_pField('关键选择', p.key_choices));
       row.appendChild(_pField('为什么', p.rationale));
     }
-    wrap.appendChild(row);
+    rawWrap.appendChild(row);
   }
+  meta.appendChild(_makeFoldDetails(`查看 ${proposals.length} 份方案完整内容`, rawWrap));
+
+  wrap.appendChild(meta);
   return wrap;
 }
 
 function renderAnalysisPanelBody(analyses, consolidated) {
   const cidLabel = {};
   for (const c of (consolidated || [])) cidLabel[c.cid] = c.concept;
+  const ok = analyses.filter(a => !a.error);
   const wrap = el('div', { class: 'position-snapshot' });
-  wrap.appendChild(el('div', { class: 'position-snapshot-title' },
-    `各专家独立交叉分析（共 ${analyses.length} 位,基于共识方案集）`));
+  wrap.appendChild(el('div', { class: 'position-snapshot-title' }, '交叉分析阶段汇总'));
+
+  const meta = el('div', { class: 'panel-meta' });
+
+  // 1) 偏好分布(投票预热) — 这是用户最关心的
+  const prefCount = {};
+  const prefByAgent = {};
+  for (const a of ok) {
+    if (a.preferred_cid) {
+      prefCount[a.preferred_cid] = (prefCount[a.preferred_cid] || 0) + 1;
+      (prefByAgent[a.preferred_cid] = prefByAgent[a.preferred_cid] || []).push(a.agent_name);
+    }
+  }
+  const total = ok.length || 1;
+  const sorted = Object.entries(prefCount).sort((a, b) => b[1] - a[1]);
+  if (sorted.length) {
+    const dist = el('div', { class: 'meta-section' });
+    dist.appendChild(el('div', { class: 'meta-section-title' }, '🎯 偏好分布(投票预热)'));
+    for (const [cid, count] of sorted) {
+      const concept = cidLabel[cid] || '';
+      const pct = (count / total) * 100;
+      const row = el('div', { class: 'vote-tally-row' });
+      row.appendChild(el('span', { class: 'vote-tally-name' },
+        concept ? `${cid} (${concept})` : cid));
+      const barWrap = el('div', { class: 'vote-tally-bar-wrap' });
+      barWrap.appendChild(el('div', {
+        class: 'vote-tally-bar',
+        attrs: { style: `width: ${pct}%` },
+      }));
+      row.appendChild(barWrap);
+      row.appendChild(el('span', { class: 'vote-tally-count' },
+        `${count} 倾向 · ${(prefByAgent[cid] || []).join('、')}`));
+      dist.appendChild(row);
+    }
+    meta.appendChild(dist);
+  }
+
+  // 2) 关键分歧 — 同一个 cid 被多 agent 评出不同 cons,说明确实有争议
+  const cidConsCount = {};  // cid → count of distinct cons keywords
+  for (const a of ok) {
+    for (const ev of (a.evaluations || [])) {
+      if (ev.cons && ev.cons.length) {
+        cidConsCount[ev.cid] = (cidConsCount[ev.cid] || 0) + ev.cons.length;
+      }
+    }
+  }
+  const contestedCids = Object.entries(cidConsCount).sort((a, b) => b[1] - a[1]).slice(0, 3);
+  if (contestedCids.length) {
+    const div = el('div', { class: 'meta-section' });
+    div.appendChild(el('div', { class: 'meta-section-title' }, '⚡ 争议焦点(被点出最多劣势的 cid)'));
+    const ul = el('ul', { class: 'meta-contested-list' });
+    for (const [cid, n] of contestedCids) {
+      const concept = cidLabel[cid] || '';
+      ul.appendChild(el('li', {},
+        `${cid}${concept ? ' (' + concept + ')' : ''}: ${n} 处劣势点`));
+    }
+    div.appendChild(ul);
+    meta.appendChild(div);
+  }
+
+  // 3) 折叠原文
+  const rawWrap = el('div');
   for (const a of analyses) {
     const row = el('div', { class: 'position-row' });
     const head = el('div', { class: 'position-head' });
@@ -708,21 +864,29 @@ function renderAnalysisPanelBody(analyses, consolidated) {
         row.appendChild(ul);
       }
     }
-    wrap.appendChild(row);
+    rawWrap.appendChild(row);
   }
+  meta.appendChild(_makeFoldDetails(`查看 ${analyses.length} 份分析完整内容`, rawWrap));
+
+  wrap.appendChild(meta);
   return wrap;
 }
 
 function renderVotePanelBody(votes, tally, consolidated) {
   const cidLabel = {};
   for (const c of (consolidated || [])) cidLabel[c.cid] = c.concept;
+  const ok = votes.filter(v => !v.error);
   const wrap = el('div', { class: 'position-snapshot' });
-  wrap.appendChild(el('div', { class: 'position-snapshot-title' },
-    `各专家独立投票（共 ${votes.length} 票,无相互锚定）`));
-  // 票数分布
+  wrap.appendChild(el('div', { class: 'position-snapshot-title' }, '投票阶段汇总'));
+
+  const meta = el('div', { class: 'panel-meta' });
+
+  // 1) tally 直方图(必须保留 — 这是决策结果)
   const tallyEntries = Object.entries(tally).sort((a, b) => b[1] - a[1]);
   const total = votes.length || 1;
   if (tallyEntries.length) {
+    const dist = el('div', { class: 'meta-section' });
+    dist.appendChild(el('div', { class: 'meta-section-title' }, '🗳 票数分布'));
     const tallyWrap = el('div', { class: 'vote-tally' });
     for (const [cid, count] of tallyEntries) {
       const pct = (count / total) * 100;
@@ -739,9 +903,61 @@ function renderVotePanelBody(votes, tally, consolidated) {
       row.appendChild(el('span', { class: 'vote-tally-count' }, `${count} 票`));
       tallyWrap.appendChild(row);
     }
-    wrap.appendChild(tallyWrap);
+    dist.appendChild(tallyWrap);
+    meta.appendChild(dist);
   }
-  // 每位投票详情
+
+  // 2) 改投洞察(只列出 changed=true 的 — 这是从分析阶段到投票阶段的"被说服"事件)
+  const changed = ok.filter(v => v.changed_from_analysis);
+  if (changed.length) {
+    const div = el('div', { class: 'meta-section' });
+    div.appendChild(el('div', { class: 'meta-section-title' },
+      `🔄 改变倾向(${changed.length} 位被说服)`));
+    for (const v of changed) {
+      const row = el('div', { class: 'meta-objection-row' });
+      const head = el('div', { class: 'meta-objection-head' });
+      head.appendChild(el('span', { class: 'position-agent' }, v.agent_name));
+      const rt = _renderRoleTag(v.role);
+      if (rt) head.appendChild(rt);
+      head.appendChild(el('span', { class: 'vote-arrow' }, '→'));
+      head.appendChild(el('span', { class: 'vote-target' },
+        `${v.voted_for_cid}${cidLabel[v.voted_for_cid] ? ' (' + cidLabel[v.voted_for_cid] + ')' : ''}`));
+      row.appendChild(head);
+      if (v.change_basis) {
+        row.appendChild(el('div', { class: 'meta-objection-text' }, '依据:' + v.change_basis));
+      }
+      div.appendChild(row);
+    }
+    meta.appendChild(div);
+  } else if (ok.length) {
+    meta.appendChild(el('div', { class: 'meta-empty-line' },
+      '本轮无改投 — 全员维持分析阶段的初始倾向'));
+  }
+
+  // 3) 投票一览(仅 cid → 谁投的,不复述理由 — 理由已是单独 bubble)
+  if (ok.length) {
+    const div = el('div', { class: 'meta-section' });
+    div.appendChild(el('div', { class: 'meta-section-title' }, '📋 投票一览'));
+    const byTarget = {};
+    for (const v of ok) {
+      const k = v.voted_for_cid || '(未明确)';
+      (byTarget[k] = byTarget[k] || []).push(v.agent_name);
+    }
+    const ul = el('ul', { class: 'meta-overview-list' });
+    for (const [cid, names] of Object.entries(byTarget)) {
+      const concept = cidLabel[cid] || '';
+      const li = el('li', {});
+      li.appendChild(el('span', { class: 'meta-overview-agent' },
+        `${cid}${concept ? ' (' + concept + ')' : ''}:`));
+      li.appendChild(el('span', { class: 'meta-overview-text' }, names.join('、')));
+      ul.appendChild(li);
+    }
+    div.appendChild(ul);
+    meta.appendChild(div);
+  }
+
+  // 4) 折叠原文
+  const rawWrap = el('div');
   for (const v of votes) {
     const row = el('div', { class: 'position-row vote-detail-row' });
     const head = el('div', { class: 'position-head' });
@@ -753,20 +969,18 @@ function renderVotePanelBody(votes, tally, consolidated) {
       ? `${v.voted_for_cid}${cidLabel[v.voted_for_cid] ? ' (' + cidLabel[v.voted_for_cid] + ')' : ''}`
       : '(未明确)';
     head.appendChild(el('span', { class: 'vote-target' }, target));
-    if (v.changed_from_analysis) {
-      head.appendChild(el('span', { class: 'vote-changed' }, '⟳ 改变倾向'));
-    }
+    if (v.changed_from_analysis) head.appendChild(el('span', { class: 'vote-changed' }, '⟳ 改变倾向'));
     row.appendChild(head);
-    if (v.error) {
-      row.appendChild(el('div', { class: 'position-error' }, `[未响应] ${v.error}`));
-    } else {
+    if (v.error) row.appendChild(el('div', { class: 'position-error' }, `[未响应] ${v.error}`));
+    else {
       row.appendChild(_pField('理由', v.reason));
-      if (v.changed_from_analysis && v.change_basis) {
-        row.appendChild(_pField('依据', v.change_basis));
-      }
+      if (v.changed_from_analysis && v.change_basis) row.appendChild(_pField('依据', v.change_basis));
     }
-    wrap.appendChild(row);
+    rawWrap.appendChild(row);
   }
+  meta.appendChild(_makeFoldDetails(`查看 ${votes.length} 份投票完整理由`, rawWrap));
+
+  wrap.appendChild(meta);
   return wrap;
 }
 
@@ -798,10 +1012,17 @@ function renderMessageEl(m) {
     merge_review_panel:['📋 审查汇总', 'var(--moderator)'],
     analysis:          ['🔬 分析', 'var(--text-muted)'],
     analysis_panel:    ['🔬 交叉分析汇总', 'var(--moderator)'],
+    debate_utterance:  ['💬 发言', 'var(--accent)'],
+    // 注:debate_utterance 中 extra.is_stance_announcement=true 的是讨论收尾的"立场表态",
+    // 由 chat header 区域自适应显示(meta.label 在 renderMessageEl 里特殊处理)。
     vote_ballot:       ['🗳 投票', 'var(--text-muted)'],
     vote_panel:        ['🗳 投票汇总', 'var(--moderator)'],
   };
-  const lab = kindLabels[m.kind];
+  let lab = kindLabels[m.kind];
+  // debate_utterance 里收尾的"立场表态"特殊 label
+  if (m.kind === 'debate_utterance' && m.extra && m.extra.is_stance_announcement) {
+    lab = ['🎙 立场表态', 'var(--moderator)'];
+  }
   if (lab) meta.appendChild(el('span', { style: `color: ${lab[1]}` }, lab[0]));
   body.appendChild(meta);
 
@@ -860,12 +1081,77 @@ function renderMessageText(text, mentioned) {
   let html = escapeHtml(text);
   // 高亮 @xxx（粗略匹配）
   html = html.replace(/@([\p{L}\p{N}_-]+)/gu, '<span class="mention">@$1</span>');
+  // 高亮 [支持 C#]  自由讨论阶段每条结尾的 cid chip
+  html = html.replace(/\[支持\s*(C\d+)\s*\]/g, '<span class="debate-cid-chip">$1</span>');
   return html;
 }
 
-function scrollToBottom() {
+function isScrolledNearBottom() {
   const box = $('#messages');
+  if (!box) return true;
+  return (box.scrollHeight - box.scrollTop - box.clientHeight) <= SCROLL_STICKY_THRESHOLD_PX;
+}
+
+function scrollToBottom(force = false) {
+  const box = $('#messages');
+  if (!box) return;
+  // 用户主动上滑时不抢焦点,除非显式 force=true(用户点"⬇ N 条新消息"按钮)
+  if (!force && state.userScrolledUp) {
+    state.newMessageCount += 1;
+    updateNewMsgIndicator();
+    return;
+  }
   setTimeout(() => { box.scrollTop = box.scrollHeight; }, 30);
+}
+
+function attachMessagesScrollListener() {
+  const box = $('#messages');
+  if (!box || box.dataset.scrollBound === '1') return;
+  box.dataset.scrollBound = '1';
+  box.addEventListener('scroll', () => {
+    if (isScrolledNearBottom()) {
+      state.userScrolledUp = false;
+      state.newMessageCount = 0;
+      updateNewMsgIndicator();
+    } else {
+      state.userScrolledUp = true;
+    }
+  }, { passive: true });
+}
+
+function updateNewMsgIndicator() {
+  let btn = $('#new-msg-indicator');
+  if (!btn) {
+    btn = el('button', {
+      id: 'new-msg-indicator',
+      class: 'new-msg-indicator hidden',
+      onclick: () => {
+        state.userScrolledUp = false;
+        state.newMessageCount = 0;
+        scrollToBottom(true);
+        updateNewMsgIndicator();
+      },
+    }, '');
+    document.body.appendChild(btn);
+    positionNewMsgIndicator();
+    window.addEventListener('resize', positionNewMsgIndicator);
+  }
+  if (state.userScrolledUp && state.newMessageCount > 0) {
+    btn.textContent = `⬇ ${state.newMessageCount} 条新消息`;
+    btn.classList.remove('hidden');
+    positionNewMsgIndicator();
+  } else {
+    btn.classList.add('hidden');
+  }
+}
+
+function positionNewMsgIndicator() {
+  const btn = $('#new-msg-indicator');
+  const box = $('#messages');
+  if (!btn || !box) return;
+  const rect = box.getBoundingClientRect();
+  btn.style.top = `${rect.bottom - 56}px`;  // 距底 56px
+  btn.style.left = `${rect.left + rect.width / 2 - 60}px`;  // 居中(按钮宽 ~120px)
 }
 
 // ================ Open chat ================
@@ -1000,6 +1286,9 @@ function openNewChatModal() {
     autoAssignBox.checked = true;
     autoAssignBox.onchange = () => refresh();
   }
+  // v1.6.1 讨论模式三选一:每次打开默认快速模式
+  const modeQuickRadio = document.querySelector('input[name="discussion-mode"][value="quick"]');
+  if (modeQuickRadio) modeQuickRadio.checked = true;
 
   function refresh() {
     avail.innerHTML = '';
@@ -1019,12 +1308,25 @@ function openNewChatModal() {
           el('div', { class: 'name' }, a.name),
           el('div', { class: 'vibe' }, a.vibe || a.identity_excerpt || ''),
         );
-        const sel_ = renderModelSelect({
-          value: memberModels.get(a.id),
-          includeAuto: isAuto,
-          includeInherit: true,
-          onchange: (e) => { memberModels.set(a.id, e.target.value); },
-        });
+        let sel_;
+        if (!isAuto) {
+          // 关闭多模型分配:所有专家共用 audioclaw 默认模型 → 下拉锁死、显示默认
+          const defaultId = state.defaultModeratorModel || '';
+          const defaultModel = state.models.find(m => m.id === defaultId);
+          const labelText = defaultModel
+            ? `${defaultModel.badge} · ${defaultModel.name}（默认）`
+            : '跟随 audioclaw 全局';
+          sel_ = el('select', { class: 'model-select', attrs: { disabled: 'disabled' } });
+          sel_.appendChild(el('option', { value: '' }, labelText));
+          sel_.title = '关闭多模型分配时,所有专家共用 audioclaw 默认模型,不可单独修改';
+        } else {
+          sel_ = renderModelSelect({
+            value: memberModels.get(a.id),
+            includeAuto: isAuto,
+            includeInherit: true,
+            onchange: (e) => { memberModels.set(a.id, e.target.value); },
+          });
+        }
         // 阻止下拉框点击冒泡到外层 (避免点 select 时取消选中)
         sel_.addEventListener('click', (e) => e.stopPropagation());
         const item = el('li', { class: 'sel-agent-row' },
@@ -1064,6 +1366,8 @@ function openNewChatModal() {
     for (const [aid, mid] of memberModels.entries()) {
       member_models[aid] = mid;  // 'auto' / '' / 真实 model_id
     }
+    const modeRadio = document.querySelector('input[name="discussion-mode"]:checked');
+    const discussionMode = modeRadio ? modeRadio.value : 'quick';
     try {
       const created = await api.post('/api/chats', {
         name,
@@ -1071,6 +1375,7 @@ function openNewChatModal() {
         initial_topic: topic,
         member_models,
         auto_assign_models: isAuto,
+        discussion_mode: discussionMode,
       });
       closeAllModals();
       await loadChats();
@@ -1122,7 +1427,17 @@ function openInviteModal() {
       },
     }, '邀请');
 
-    pool.appendChild(el('li', { class: 'invite-row' },
+    pool.appendChild(el('li', {
+      class: 'invite-row',
+      style: 'cursor: pointer',
+      onclick: (e) => {
+        // v1.6.0: 点 li 任何空白处都委托给"邀请"按钮;
+        // 点 模型下拉 / 按钮本身 时不重入(下拉是输入,按钮自带 handler)
+        if (e.target.closest('.invite-model')) return;
+        if (e.target === inviteBtn || e.target.closest('.invite-confirm-btn')) return;
+        inviteBtn.click();
+      },
+    },
       el('div', { class: 'invite-info' },
         el('div', { class: 'name' }, a.name),
         el('div', { class: 'vibe' }, a.vibe || a.identity_excerpt || ''),
@@ -1162,7 +1477,7 @@ async function requestVote() {
 }
 
 async function forceClose() {
-  if (!confirm('立即采纳当前讨论，让主C 出最终汇总？')) return;
+  if (!confirm('立即采纳当前讨论，让首席秘书出最终汇总？')) return;
   await api.post(`/api/chats/${state.activeChatId}/force_close`, {});
 }
 
@@ -1505,8 +1820,8 @@ function applyThoughtsVisibility(visible) {
     btn.setAttribute('aria-pressed', visible ? 'true' : 'false');
     // 两种状态用同长度同结构的文案，避免气泡宽度跳变
     const tip = visible
-      ? '隐藏主C路由思考（已开启）'
-      : '显示主C路由思考（已关闭）';
+      ? '隐藏首席秘书路由思考（已开启）'
+      : '显示首席秘书路由思考（已关闭）';
     btn.setAttribute('data-tip', tip);
     btn.setAttribute('aria-label', tip);
   }
@@ -1575,7 +1890,7 @@ function openOnboarding(secResp) {
   // 默认值预填
   $('#ob-name').value = secResp.default_name || '智清';
   $('#ob-personality').value = secResp.default_personality || '';
-  // 主C 默认模型选择器（默认空 → 显示"默认（senseaudio-s2）"）
+  // 首席秘书默认模型选择器（默认空 → 显示"默认（senseaudio-s2）"）
   const obModelWrap = $('#ob-model-wrap');
   if (obModelWrap) {
     obModelWrap.innerHTML = '';

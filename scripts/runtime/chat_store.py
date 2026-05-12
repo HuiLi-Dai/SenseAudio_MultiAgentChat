@@ -32,12 +32,12 @@ class ChatMember:
     avatar_filename: Optional[str] = None
     # per-agent 模型路由：覆盖该成员在 chat 模式下使用的 model_id。
     # None = 用 audioclaw 当前全局模型（继承默认行为）。
-    # 主C 这位成员的 model_override 由首席秘书设置驱动（secretary_store.model_id），
+    # 首席秘书这位成员的 model_override 由首席秘书设置驱动（secretary_store.model_id），
     # 不在创建群聊时单独存这里——避免两处状态不一致。
     model_override: Optional[str] = None
     # 讨论角色（'challenger' / 'data_skeptic' / 'pragmatist' / 'outlier' / None）。
     # 创建群聊时按 discussion_roles.assign_discussion_roles() 随机分配。
-    # 主C 永远是 None（主C 不参与对抗角色）。
+    # 首席秘书永远是 None（首席秘书不参与对抗角色）。
     discussion_role: Optional[str] = None
 
 
@@ -53,6 +53,11 @@ class ChatMeta:
     vote_round: int = 0     # 当前已经进行了多少轮投票
     final_summary: str = '' # 最终汇总（结束后填）
     paused: bool = False    # 用户暂停讨论；为 True 时不调度新轮次
+    discussion_mode: str = 'quick'  # v1.6.1 讨论模式三选一:
+                                     #   'quick'   — 快速:独立分析 + 独立投票
+                                     #   'discuss' — 研讨:加一轮和谐讨论,允许合并方案优势
+                                     #   'roast'   — 互怼:辩论赛,激烈挑刺,直到对方服输
+                                     # 创建会话时选定,运行中不可改
 
 
 @dataclass
@@ -119,6 +124,7 @@ def list_chats() -> List[ChatMeta]:
             vote_round=d.get('vote_round', 0),
             final_summary=d.get('final_summary', ''),
             paused=bool(d.get('paused', False)),
+            discussion_mode=_normalize_discussion_mode(d),
         ))
     return sorted(out, key=lambda c: -c.updated_at)
 
@@ -136,7 +142,22 @@ def _save_index(chats: List[ChatMeta]) -> None:
     )
 
 
-def create_chat(name: str, members: List[ChatMember], initial_topic: str = '') -> ChatMeta:
+_VALID_DISCUSSION_MODES = {'quick', 'discuss', 'roast'}
+
+
+def _normalize_discussion_mode(d: dict) -> str:
+    """从持久化 dict 里读 discussion_mode,兼容老字段 debate_enabled。"""
+    mode = (d.get('discussion_mode') or '').strip()
+    if mode in _VALID_DISCUSSION_MODES:
+        return mode
+    # 老数据:debate_enabled True → 'discuss',False/缺失 → 'quick'
+    if d.get('debate_enabled'):
+        return 'discuss'
+    return 'quick'
+
+
+def create_chat(name: str, members: List[ChatMember], initial_topic: str = '',
+                 discussion_mode: str = 'quick') -> ChatMeta:
     with _lock:
         chat_id = uuid.uuid4().hex[:12]
         meta = ChatMeta(
@@ -147,6 +168,7 @@ def create_chat(name: str, members: List[ChatMember], initial_topic: str = '') -
             members=members,
             status='active',
             initial_topic=initial_topic,
+            discussion_mode=(discussion_mode if discussion_mode in _VALID_DISCUSSION_MODES else 'quick'),
         )
         _chat_dir(chat_id).mkdir(parents=True, exist_ok=True)
         (_chat_dir(chat_id) / 'meta.json').write_text(

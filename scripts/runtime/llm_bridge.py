@@ -71,8 +71,15 @@ def call_llm_stream(
         'Accept': 'text/event-stream',
     }
 
+    # 网关限流(ref_code 400015 / HTTP 429 / 5xx) — 用指数 backoff 长重试。
+    # 鉴权 / 模型未找到 这种永久失败错误 — 用短重试就别浪费。
+    # 限流 backoff schedule:2s → 5s → 10s → 20s(最多 4 次重试,~37s 兜底)
+    rate_limit_backoffs = [2.0, 5.0, 10.0, 20.0]
     last_err = None
-    for attempt in range(max_retries + 1):
+    rate_limit_idx = 0
+    total_attempts = max_retries + 1
+    attempt = 0
+    while attempt < total_attempts:
         try:
             req = urllib.request.Request(
                 f'{endpoint.base_url}/chat/completions',
@@ -84,12 +91,25 @@ def call_llm_stream(
                 yield from _parse_sse(resp)
                 return
         except urllib.error.HTTPError as e:
-            last_err = RuntimeError(
-                f'LLM HTTP {e.code}: {e.read().decode("utf-8", errors="replace")[:500]}'
+            body = e.read().decode('utf-8', errors='replace')[:500]
+            last_err = RuntimeError(f'LLM HTTP {e.code}: {body}')
+            # 限流类:HTTP 429 或 HTTP 400 含 ref_code 400015 / "已达到最大并发"
+            is_rate_limit = (
+                e.code == 429
+                or (e.code == 400 and ('400015' in body or '已达到最大并发' in body))
+                or e.code >= 500
             )
+            if is_rate_limit and rate_limit_idx < len(rate_limit_backoffs):
+                backoff = rate_limit_backoffs[rate_limit_idx]
+                rate_limit_idx += 1
+                time.sleep(backoff)
+                # 限流不消耗 max_retries 名额 — 用单独计数,直到 backoff schedule 用完
+                continue
+            # 非限流的常规错误 → 走原 max_retries 短重试逻辑
         except Exception as e:
             last_err = e
-        if attempt < max_retries:
+        attempt += 1
+        if attempt < total_attempts:
             time.sleep(0.5)
     raise last_err if last_err else RuntimeError('LLM call failed')
 
@@ -122,7 +142,7 @@ def call_llm_blocking(
     timeout: int = 60,
     max_retries: int = 1,
 ) -> str:
-    """非流式版本：用于主C 自己内部判断（不需要给前端推送的场景）。"""
+    """非流式版本：用于首席秘书自己内部判断（不需要给前端推送的场景）。"""
     return ''.join(call_llm_stream(endpoint, messages, timeout, max_retries))
 
 

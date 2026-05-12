@@ -30,8 +30,8 @@ DEFAULT_PERSONALITY = (
     '擅长拆解复杂任务并合理分配，关注每个细节与风险点，'
     '善于在多方分歧中找到平衡点，不偏向任何一方，对最终交付物有高质量要求。'
 )
-# 主C 默认走 senseaudio-s2：风格稳定、响应快、跟 SenseAudio 品牌绑定。
-# 用户切 audioclaw 全局模型时主C 行为也保持稳定（避免主持人风格突变）。
+# 首席秘书默认走 senseaudio-s2：风格稳定、响应快、跟 SenseAudio 品牌绑定。
+# 用户切 audioclaw 全局模型时首席秘书行为也保持稳定（避免主持人风格突变）。
 # 用户可在 onboarding / 设置里改成其它模型。
 DEFAULT_MODEL = 'senseaudio-s2'
 
@@ -52,7 +52,7 @@ class Secretary:
     personality: str
     created_at: float = 0.0
     updated_at: float = 0.0
-    # 主C 调用 LLM 时使用的模型 ID。None / 空 = 用 audioclaw 全局当前模型。
+    # 首席秘书调用 LLM 时使用的模型 ID。None / 空 = 用 audioclaw 全局当前模型。
     # 老配置文件里没这个字段也不会炸（get_secretary 读 dict 时 .get 兜底）。
     model_id: Optional[str] = None
 
