@@ -31,7 +31,12 @@ from .llm_bridge import LlmMessage, call_llm_blocking
 
 @dataclass
 class Proposal:
-    """阶段 1: 单个 agent 的独立提案。"""
+    """阶段 1: 单个 agent 的独立提案。
+
+    v2.1.0 Bug[23]: 加 `output` 字段。命名/文案/代码等创意穷举类议题,真正的产物
+    塞不进 ≤40 字的 summary。新增可选自由文字字段,LLM 把候选清单/代码段/具体文案
+    写到 output 里,summary 仍保持简短概要。
+    """
     agent_id: str
     agent_name: str
     role: Optional[str]
@@ -39,6 +44,7 @@ class Proposal:
     key_choices: str     # 关键选择 ≤40 字
     rationale: str       # 为什么这么做 ≤40 字
     raw_text: str
+    output: str = ''     # v2.1.0: 具体产物(命名/文案/代码),≤500 字,可空
     error: Optional[str] = None
 
     def to_dict(self) -> dict:
@@ -113,6 +119,7 @@ class Vote:
     change_basis: str         # 如果改了,为什么改
     raw_text: str
     error: Optional[str] = None
+    origin: str = 'silent'    # v2.1.0: 'silent' = 独立沉默投票 / 'stance' = 经辩论后立场表态转的票
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -210,15 +217,32 @@ def _run_parallel(
         except Exception as e:
             return on_error(agent, role_tag, e)
 
+    # v2.1.1 Bug #4: future.result 强制 timeout,防 ThreadPool worker 卡死
+    # 单个 LLM 调用最坏 = timeout_per_agent(socket) + rate_limit_backoffs(2+5+10+20=37s) + retry buffer
+    # 给 3x timeout_per_agent 作为外层兜底,确保 ThreadPool 整体不会无限卡
+    future_timeout = timeout_per_agent * 3 + 30
+
     out: list = []
     with ThreadPoolExecutor(max_workers=max_workers) as pool:
         futures = []
+        future_to_member = {}
         for idx, m in enumerate(members):
             if idx > 0 and submit_stagger_s > 0:
                 _time.sleep(submit_stagger_s)
-            futures.append(pool.submit(_one, m))
-        for fut in as_completed(futures):
-            res = fut.result()
+            f = pool.submit(_one, m)
+            futures.append(f)
+            future_to_member[f] = m
+        for fut in as_completed(futures, timeout=future_timeout * 1.5):
+            try:
+                res = fut.result(timeout=future_timeout)
+            except Exception as exc:
+                # future.result() 超时或 _one 抛错 → 构造 error 结果(防 daemon 主线程卡死)
+                m = future_to_member.get(fut)
+                if m:
+                    a, _ep, role_tag = m
+                    res = on_error(a, role_tag, exc if not isinstance(exc, type) else Exception(str(exc)))
+                else:
+                    continue
             out.append(res)
             if on_each is not None:
                 try:
@@ -251,7 +275,8 @@ _FIELD_TAIL = r'(?:\*\*|__)?\s*[:：]\s*'
 
 # 全字段 label 集合 — 用于 stop lookahead,任一个出现都中止上一字段的吞噬
 _ALL_PROP_LABELS = ['方案概要', '关键选择', '关键决策', '关键取舍',
-                    '为什么这么做', '为什么', '核心理由', '理由']
+                    '为什么这么做', '为什么', '核心理由', '理由',
+                    '具体产物', '产物清单', '候选清单', '具体内容']
 _STOP_ANY = '|'.join(re.escape(l) for l in _ALL_PROP_LABELS)
 
 
@@ -268,6 +293,8 @@ def _make_field_re(label_alts: List[str]) -> re.Pattern:
 _PROP_RE_SUMMARY = _make_field_re(['方案概要'])
 _PROP_RE_CHOICES = _make_field_re(['关键选择', '关键决策', '关键取舍'])
 _PROP_RE_RATIONALE = _make_field_re(['为什么这么做', '为什么', '核心理由', '理由'])
+# v2.1.0 Bug[23]: 命名/文案/代码等创意议题的"具体产物"字段,可多行,≤500 字
+_PROP_RE_OUTPUT = _make_field_re(['具体产物', '产物清单', '候选清单', '具体内容'])
 
 
 def _strip_md(s: str) -> str:
@@ -291,7 +318,53 @@ def _truncate_for_summary(raw: str, limit: int = 80) -> str:
     return first
 
 
+_CREATIVE_TOPIC_KEYWORDS = (
+    # 命名类
+    '起名', '命名', '取名', '想名字', '想个名', '想下名', '想几个名', '几个名',
+    '名字', '中英文名', '英文名', '中文名',
+    # 文案类
+    '文案', '标语', 'slogan', '口号', '宣传语', '写一段', '写一篇', '写几段',
+    # 代码/具体产出
+    '写一段代码', '写代码', '代码示例',
+    # 候选/穷举
+    '列出', '列举', '穷举', '罗列', '候选', '清单', '方案清单',
+    # 数量诉求
+    '几条', '几组', '几款', '几种', '多个', '多组', '多款', '多条', '多出点', '多出几个',
+    # 给/推荐
+    '给我几个', '给几个', '多给点', '多想几个', '建议几个', '推荐几个', '想下', '想几个',
+)
+
+
+def _detect_creative_topic(question: str) -> bool:
+    """议题是否属于'创意穷举类'(命名/文案/代码/候选清单)。
+    用关键词扫描;比 LLM classify 简单可靠。漏判时 LLM 仍可自行判断填 output。"""
+    if not question:
+        return False
+    q = question
+    for k in _CREATIVE_TOPIC_KEYWORDS:
+        if k in q:
+            return True
+    return False
+
+
 def _build_proposal_prompt(question: str):
+    is_creative = _detect_creative_topic(question)
+    creative_directive = ''
+    if is_creative:
+        creative_directive = '''
+
+## ⚠ 议题类型识别:创意穷举类(系统已检测)
+
+本议题要你**列出具体产物**(名字/文案/代码/候选清单),不是给方向性建议。
+所以"具体产物"字段是**硬性必填**,留空等同未完成方案。
+
+具体要求:
+- 直接列出 5+ 个具体候选(名字/文案/代码段),不要只写"我会提供 5 组"
+- 用户若要求"中英文对应/特定数量/特定格式",严格按格式列出
+- "方案概要"用一句话概括你的整体起名思路/选词策略,产物清单写在"具体产物"段
+- 即便你觉得 5 个不够,也起码先给 5 个;宁可多不要少
+'''
+
     def builder(agent: AgentInstance, role_tag: Optional[str]) -> List[LlmMessage]:
         sys_parts = [_identity_block(agent)]
         # 角色注入(silent_round=True 让 challenger 走特化版,质疑议题本身)
@@ -303,13 +376,18 @@ def _build_proposal_prompt(question: str):
 假如这件事完全由**你**做主,你会怎么做?基于你自己的判断独立给出方案。
 当前是初始独立产出阶段,你看不到其他人的方案,他们也看不到你的。
 
-## 输出格式（严格 3 行,不要任何其他内容,不要 markdown）
+## 输出格式（核心 3 行 + 1 段产物,不要其他内容,不要 markdown）
 
 方案概要: <一句话,≤40 字,核心方案是什么>
 关键选择: <一句话,≤40 字,你在哪个关键点上做了取舍>
 为什么这么做: <一句话,≤40 字,你的核心理由>
 
-不要写"分析"、"思考过程"、"备注"、"补充";只要这 3 行。''')
+具体产物: <如果议题需要产出具体内容(命名/文案/代码/列表/几个候选),
+完整列在这里,不要抽象总结。≤500 字。例:5 个候选名字 + 每个的设计逻辑;
+或 3 段开屏文案;或一段代码。如果议题是纯方向决策类(选 X 还是 Y 路线),
+这一字段才可以留空。>
+
+不要写"分析"、"思考过程"、"备注"、"补充";只要上述字段。''' + creative_directive)
         return [
             LlmMessage(role='system', content='\n\n'.join([p for p in sys_parts if p])),
             LlmMessage(role='user', content=f'议题：{question}'),
@@ -321,10 +399,21 @@ def _parse_proposal(agent: AgentInstance, role_tag: Optional[str], raw: str) -> 
     m1 = _PROP_RE_SUMMARY.search(raw)
     m2 = _PROP_RE_CHOICES.search(raw)
     m3 = _PROP_RE_RATIONALE.search(raw)
+    m4 = _PROP_RE_OUTPUT.search(raw)
     summary = _strip_md(m1.group(1)) if m1 else ''
     choices = _strip_md(m2.group(1)) if m2 else ''
     rationale = _strip_md(m3.group(1)) if m3 else ''
-    # 三个字段全部 miss → LLM 没按格式输出但 raw_text 可能有内容,
+    output = ''
+    if m4:
+        # output 允许多行,只 strip 头尾空白,内部保留换行;封顶 500 字防爆容器
+        raw_out = m4.group(1).strip().rstrip(',，;；').strip()
+        # 去 markdown 加粗包裹但保留换行
+        raw_out = re.sub(r'\*\*(.+?)\*\*', r'\1', raw_out, flags=re.DOTALL)
+        raw_out = re.sub(r'__(.+?)__', r'\1', raw_out, flags=re.DOTALL)
+        if len(raw_out) > 500:
+            raw_out = raw_out[:500] + '...'
+        output = raw_out
+    # 三个核心字段全部 miss → LLM 没按格式输出但 raw_text 可能有内容,
     # 给一个能让用户看到 LLM 实际说了什么的兜底,而不是死板的 "(未给出)"
     if not (summary or choices or rationale) and raw.strip():
         summary = _truncate_for_summary(raw, limit=80)
@@ -336,6 +425,7 @@ def _parse_proposal(agent: AgentInstance, role_tag: Optional[str], raw: str) -> 
         key_choices=choices or '(未给出)',
         rationale=rationale or '(未给出)',
         raw_text=raw,
+        output=output,
     )
 
 
@@ -343,6 +433,7 @@ def _proposal_error(agent: AgentInstance, role_tag: Optional[str], e: Exception)
     return Proposal(
         agent_id=agent.id, agent_name=agent.name, role=role_tag,
         summary='', key_choices='', rationale='', raw_text='',
+        output='',
         error=str(e)[:200],
     )
 
@@ -366,6 +457,90 @@ def run_proposal_round(
         on_each=on_each,
         submit_stagger_s=submit_stagger_s,
     )
+
+
+# v2.1.0 P1: 差异化补轮 — 第一轮同质化高时触发,让 agent 看到第一轮所有方案后补一个"被忽略的角度"
+def _build_second_propose_prompt(question: str, first_round: List[Proposal]):
+    """看完第一轮后,补一个差异化方向。返回的 Proposal 跟第一轮同结构,会跟第一轮一起喂给 consolidate。"""
+    valid_first = [p for p in first_round if not p.error and p.summary and p.summary != '(未给出)']
+    listing = '\n'.join(
+        f'- {p.agent_name}: {p.summary}'
+        for p in valid_first
+    )
+
+    def builder(agent: AgentInstance, role_tag: Optional[str]) -> List[LlmMessage]:
+        sys_parts = [_identity_block(agent)]
+        rb = role_prompt_block(role_tag, silent_round=True)
+        if rb:
+            sys_parts.append(rb)
+        sys_parts.append(f'''## 第二轮:差异化补轮(系统检测到第一轮同质化高)
+
+# 第一轮全部方案速览
+{listing}
+
+# 你的任务
+观察上面所有方案 — 它们大多数集中在 **同一个方向**。
+为了让用户看到完整的方案光谱,你这一轮要补一个 **被普遍忽略的视角或方向**。
+
+## 硬要求
+1. 不能跟上面任何一份方案在 **商业模式 / 产品形态 / 技术路径** 上重复
+2. 不能硬凑边缘方向 — 差异化必须有真正的 **商业 或 技术合理性**
+3. 如果你确实想不到差异化角度,可以放弃这一轮:**直接在方案概要写**:
+   `跳过差异化补轮` (不要写别的)
+   后续合并阶段会忽略你这条
+4. 不要回应第一轮某 agent 的具体内容,你不是来反驳谁的
+
+## 思路提示(参考,可不用)
+- 商业模式上:订阅 vs 买断 vs 服务费 vs 抽佣 vs 免费+广告...
+- 产品形态上:SaaS vs 软件 vs 硬件 vs API vs 内容 vs 社区...
+- 用户群:散户 vs 机构 vs 开发者 vs 学生 vs 海外...
+- 切入点:工具 vs 教育 vs 内容 vs 数据 vs 撮合...
+
+## 输出格式(同第一轮,不要 markdown)
+
+方案概要: <一句话,≤40 字>
+关键选择: <一句话,≤40 字>
+为什么这么做: <一句话,≤40 字,说明为什么这个方向被前面方案忽略>
+
+具体产物: <可选,同第一轮格式>
+
+# 议题(复述,用于聚焦)
+{question}''')
+        return [
+            LlmMessage(role='system', content='\n\n'.join([p for p in sys_parts if p])),
+            LlmMessage(role='user', content=f'议题: {question}\n请给一个跟第一轮所有方向都不同的差异化方案。'),
+        ]
+    return builder
+
+
+def run_second_propose_round(
+    *,
+    question: str,
+    first_round: List[Proposal],
+    members: List[Tuple[AgentInstance, AgentEndpoint, Optional[str]]],
+    timeout_per_agent: int = 30,
+    max_workers: int = 8,
+    on_each: Optional[Callable[[Proposal], None]] = None,
+    submit_stagger_s: float = 0.5,
+) -> List[Proposal]:
+    """跑差异化补轮。结果跟第一轮 append 后一起喂 consolidate。
+    skip 的 agent(summary='跳过差异化补轮')会被外部过滤掉。
+    """
+    second = _run_parallel(
+        members,
+        _build_second_propose_prompt(question, first_round),
+        _parse_proposal,
+        _proposal_error,
+        timeout_per_agent=timeout_per_agent,
+        max_workers=max_workers,
+        on_each=on_each,
+        submit_stagger_s=submit_stagger_s,
+    )
+    # 标记一下: agent_name 加 (差异化补轮) 标签,后续 consolidate 看得到 round 区分
+    for p in second:
+        if not p.error:
+            p.agent_name = f'{p.agent_name} (差异化补轮)'
+    return second
 
 
 # ============== 阶段 1.5: 合并同源方案 ==============
@@ -592,6 +767,19 @@ def _build_review_prompt(question: str, consolidated: List[ConsolidatedProposal]
                 f'- 方案概要: {own_prop.summary}\n'
                 f'- 关键选择: {own_prop.key_choices}\n'
                 f'- 为什么这么做: {own_prop.rationale}\n'
+            )
+            if own_prop.output:
+                own_block += f'- 具体产物:\n{own_prop.output}\n'
+        else:
+            # v2.1.0 R2: 中途加入者没有"自己的方案",给他外部观察者身份
+            own_block += (
+                f'\n\n## ⚠ 你是中途加入这场讨论的\n'
+                f'你没参与最早的抛方案阶段,**没有"自己提出过的方案"**。\n'
+                f'你的角色是 **外部观察者**:\n'
+                f'- 不要假装你有原始方案,不要捏造"我之前的方案是 xxx"\n'
+                f'- 站在你的角色背景 + 议题需求上,客观评价首席秘书的合并是否合理\n'
+                f'- 异议要基于"合并逻辑本身"(如:这两个 cid 实际是不同方向,不该合;或这个 cid 内部多份提案差异太大,应该拆开),'
+                f'不要基于"我会怎么做"\n'
             )
         # 2) 再说明合并归属
         if own_cid_obj is not None:
@@ -872,6 +1060,10 @@ def _format_proposals_listing(proposals: List[Proposal]) -> str:
         lines.append(f'   方案概要: {p.summary}')
         lines.append(f'   关键选择: {p.key_choices}')
         lines.append(f'   为什么: {p.rationale}')
+        # v2.1.0 Bug[23]: 创意议题的具体产物清单透传给 consolidate/analysis prompt
+        if p.output:
+            indented = '\n'.join('      ' + ln for ln in p.output.splitlines())
+            lines.append(f'   具体产物:\n{indented}')
     return '\n'.join(lines)
 
 
@@ -914,6 +1106,20 @@ def _build_analysis_prompt(question: str, consolidated: List[ConsolidatedProposa
                 f'- 方案概要: {own_prop.summary}\n'
                 f'- 关键选择: {own_prop.key_choices}\n'
                 f'- 为什么这么做: {own_prop.rationale}\n'
+            )
+            if own_prop.output:
+                own_block += f'- 具体产物:\n{own_prop.output}\n'
+        else:
+            # v2.1.0 R2: 中途加入者作为外部观察者评估
+            own_block += (
+                f'\n\n## ⚠ 你是中途加入这场讨论的\n'
+                f'你没参与最早的抛方案阶段,**没有"自己提出过的方案"**作为评估锚点。\n'
+                f'你的角色是 **外部观察者**:\n'
+                f'- 不要假装你有原始方案,不要捏造"我倾向 X 因为我之前提过类似..."\n'
+                f'- 站在你的角色背景 + 议题需求上,客观评价每个 cid 的优劣\n'
+                f'- 给 preferred_cid 时如果没强烈倾向,也可以选你觉得"最合理但不强推"的那个,'
+                f'并在 preferred_reason 里说明"作为后加入者,基于 X 角度倾向 C? "\n'
+                f'- 客观评价(pros/cons)正常列,这部分跟有无原始方案无关\n'
             )
 
         if own_cid_obj is not None:
@@ -1134,9 +1340,18 @@ def _parse_analysis(consolidated: List[ConsolidatedProposal]):
             content = em.group(2).strip()
             pros, cons = _parse_eval_line(content)
             evals.append(ProposalEvaluation(cid=cid, pros=pros, cons=cons))
+        # v2.1.0 P4: preferred_cid 空或解析不出 → 该 agent analysis 无效,标 error
+        # 下游 vote/debate 阶段才能据此过滤,不让 '(未给出)' 进偏好统计
+        if not pref_cid:
+            return CrossAnalysis(
+                agent_id=agent.id, agent_name=agent.name, role=role_tag,
+                preferred_cid='', preferred_label='', preferred_reason=pref_reason,
+                evaluations=evals, raw_text=raw,
+                error='preferred_cid 未给出/无法解析',
+            )
         return CrossAnalysis(
             agent_id=agent.id, agent_name=agent.name, role=role_tag,
-            preferred_cid=pref_cid or '(未给出)',
+            preferred_cid=pref_cid,
             preferred_label=pref_label,
             preferred_reason=pref_reason,
             evaluations=evals,
@@ -1283,7 +1498,8 @@ def _build_debate_react_prompt(question: str,
                                 analyses: List[CrossAnalysis],
                                 prior_utterances: List[DebateUtterance],
                                 already_spoke_count: int,
-                                mode: str = 'discuss'):
+                                mode: str = 'discuss',
+                                force_pressure_test: bool = False):
     """每个 agent 看到当前对话状态,自主决定 SPEAK 或 PASS。
 
     mode:
@@ -1349,6 +1565,19 @@ def _build_debate_react_prompt(question: str,
             )
 
         sys_parts = [_identity_block(agent)]
+        pressure_block = ''
+        if force_pressure_test and mode == 'roast':
+            pressure_block = f'''
+
+# 🔴 本轮特殊要求:全员偏好一致,但仍要做红队压力测试
+
+大家在分析阶段偏好一致,这不代表方案没有风险。用户选择的是"互怼"模式,所以你的任务不是重复共识,而是**站在反方/审稿人/事故复盘人的角度挑战这个共识方案**。
+
+- 第一轮不要 PASS:必须 SPEAK,至少指出一个你认为最可能翻车的硬伤、边界条件或反例
+- 你可以仍然支持原 cid,但要把"什么情况下它会失败"说清楚
+- 如果别人已经挑过一个风险,你要换一个新风险,不要复读
+- 末尾仍写 `[支持 C#]`,表示被压力测试后你的当前真实立场
+'''
         sys_parts.append(f'''## 你的任务:群聊自由讨论中 — 决定 SPEAK 还是 PASS
 
 # 议题
@@ -1366,6 +1595,7 @@ def _build_debate_react_prompt(question: str,
 
 # 你可以 @ 的对象
 {names_block}
+{pressure_block}
 
 ---
 
@@ -1565,6 +1795,7 @@ def run_debate_dynamic(
     members: List[Tuple[AgentInstance, AgentEndpoint, Optional[str]]],
     prior_utterances: Optional[List[DebateUtterance]] = None,
     mode: str = 'discuss',  # 'discuss'(和谐研讨,允许合并方案) / 'roast'(激烈互怼)
+    force_pressure_test: bool = False,
     timeout_per_agent: int = 45,
     inter_message_delay: Tuple[float, float] = (1.0, 2.0),
     max_utterances: int = 20,
@@ -1619,6 +1850,7 @@ def run_debate_dynamic(
         try:
             builder = _build_debate_react_prompt(
                 question, consolidated, analyses, full_history, len(full_history), mode,
+                force_pressure_test=force_pressure_test,
             )
             msgs = builder(agent, role_tag)
             raw = call_llm_blocking(ep, msgs, timeout=timeout_per_agent).strip()
@@ -1734,6 +1966,8 @@ def _build_stance_prompt(question: str,
         sys_parts.append(f'''## 你的任务:讨论收尾 — 向首席秘书表态最终立场
 
 经过自由讨论,现在该收尾了。请发一条**简短的总结性发言**,@{moderator_name},把你经过讨论后的**真实最终立场**说清楚。
+
+**重要**:你这条表态末尾的 `[支持 C#]` **就是你的投票**(系统会直接拿来算票),不会再单独问你投谁。所以理由必须清晰,选 cid 必须明确,不要中间犹豫。
 
 # 议题
 {question}

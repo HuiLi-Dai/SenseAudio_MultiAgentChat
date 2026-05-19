@@ -35,6 +35,16 @@ case "$cmd" in
             fi
             exit 0
         fi
+        # v2.1.1 Bug #4: 即使 PID 文件没有,也要确保没有其它 agent_chat.py serve 进程残留(双 daemon 隐患)
+        stale_pids=$(pgrep -f "agent_chat\.py serve" 2>/dev/null || true)
+        if [ -n "$stale_pids" ]; then
+            echo "[run_daemon] 检测到残留进程 $(echo $stale_pids | tr ' ' ',') ,先清理"
+            echo "$stale_pids" | xargs kill 2>/dev/null || true
+            sleep 0.5
+            stale_pids=$(pgrep -f "agent_chat\.py serve" 2>/dev/null || true)
+            [ -n "$stale_pids" ] && echo "$stale_pids" | xargs kill -9 2>/dev/null || true
+            rm -f "$PORT_FILE"
+        fi
         nohup "$VENV_PY" "$SCRIPT_DIR/scripts/agent_chat.py" serve "$@" \
             >"$LOG_FILE" 2>&1 &
         bg_pid=$!
@@ -63,21 +73,27 @@ case "$cmd" in
         ;;
 
     stop)
-        if ! is_running; then
+        # v2.1.1 Bug #4: PID 文件可能丢/写错,改成 pkill 兜底,确保所有 agent_chat.py serve 进程都死
+        target_pids=$(pgrep -f "agent_chat\.py serve" 2>/dev/null || true)
+        if [ -z "$target_pids" ]; then
             echo "[run_daemon] 未运行"
             rm -f "$PID_FILE" "$PORT_FILE"
             exit 0
         fi
-        pid=$(cat "$PID_FILE")
-        echo "[run_daemon] 停止 PID=$pid"
-        kill "$pid" 2>/dev/null || true
+        echo "[run_daemon] 停止 $(echo $target_pids | tr ' ' ',')"
+        # 先 SIGTERM
+        echo "$target_pids" | xargs kill 2>/dev/null || true
+        # 等最多 1.5s
         for i in 1 2 3 4 5; do
-            kill -0 "$pid" 2>/dev/null || break
+            target_pids=$(pgrep -f "agent_chat\.py serve" 2>/dev/null || true)
+            [ -z "$target_pids" ] && break
             sleep 0.3
         done
-        if kill -0 "$pid" 2>/dev/null; then
-            echo "[run_daemon] 强杀"
-            kill -9 "$pid" 2>/dev/null || true
+        # 仍有残留 → SIGKILL
+        target_pids=$(pgrep -f "agent_chat\.py serve" 2>/dev/null || true)
+        if [ -n "$target_pids" ]; then
+            echo "[run_daemon] 强杀 $(echo $target_pids | tr ' ' ',')"
+            echo "$target_pids" | xargs kill -9 2>/dev/null || true
         fi
         rm -f "$PID_FILE" "$PORT_FILE"
         echo "[run_daemon] 已停止"

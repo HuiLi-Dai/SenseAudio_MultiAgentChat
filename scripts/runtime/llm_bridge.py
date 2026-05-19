@@ -10,6 +10,7 @@ certifi 的 cacert.pem，调 https 时 100% 不会报
 from __future__ import annotations
 
 import json
+import socket
 import ssl
 import time
 import urllib.error
@@ -18,6 +19,14 @@ from dataclasses import dataclass
 from typing import Iterator, List, Optional
 
 from .bridge_discovery import AgentEndpoint
+
+# v2.1.0 R1: 防 LLM 网络调用断网时卡死无限等。
+# urlopen 的 timeout 参数实际是 socket-level timeout(connect + 每次 read 都受约束),
+# 但 SSL handshake / DNS 等阶段可能仍有阻塞窗口。多保一层全局 socket default timeout
+# 作为兜底,确保任何 socket 操作都不会等超过这个值。
+# 之前 default 60s + 无 socket default → 断网时 TCP connect 阶段可能卡几分钟。
+_DEFAULT_LLM_TIMEOUT_S = 20
+socket.setdefaulttimeout(30)  # 全局兜底,远高于单次 LLM timeout
 
 
 def _build_ssl_context() -> ssl.SSLContext:
@@ -52,12 +61,14 @@ def _to_openai_messages(messages: List[LlmMessage]) -> list:
 def call_llm_stream(
     endpoint: AgentEndpoint,
     messages: List[LlmMessage],
-    timeout: int = 60,
+    timeout: int = _DEFAULT_LLM_TIMEOUT_S,
     max_retries: int = 1,
 ) -> Iterator[str]:
     """流式调用 LLM，yield 出每个 token (delta.content)。
 
     失败自动重试 max_retries 次。
+    v2.1.0 R1: timeout 默认从 60 缩到 20s,防断网卡死(之前 sealed_rounds 调用方传 30/45,
+    现在统一 20 作为兜底底线)。
     """
     payload = json.dumps({
         'model': endpoint.model,
@@ -139,10 +150,11 @@ def _parse_sse(resp) -> Iterator[str]:
 def call_llm_blocking(
     endpoint: AgentEndpoint,
     messages: List[LlmMessage],
-    timeout: int = 60,
+    timeout: int = _DEFAULT_LLM_TIMEOUT_S,
     max_retries: int = 1,
 ) -> str:
-    """非流式版本：用于首席秘书自己内部判断（不需要给前端推送的场景）。"""
+    """非流式版本：用于首席秘书自己内部判断（不需要给前端推送的场景）。
+    v2.1.0 R1: timeout 默认 20s,防断网卡死。"""
     return ''.join(call_llm_stream(endpoint, messages, timeout, max_retries))
 
 

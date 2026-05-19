@@ -123,6 +123,9 @@ def _serve_static(handler: http.server.BaseHTTPRequestHandler, rel: str):
     handler.send_response(200)
     handler.send_header('Content-Type', f'{mime}; charset=utf-8' if mime.startswith('text') else mime)
     handler.send_header('Content-Length', str(len(data)))
+    # 开发期:静态 JS/CSS/HTML 永远拉新版,避免浏览器缓存掩盖代码改动
+    handler.send_header('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0')
+    handler.send_header('Pragma', 'no-cache')
     handler.end_headers()
     handler.wfile.write(data)
 
@@ -172,6 +175,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if path == '/api/agents':
                 agents = [_agent_to_public_dict(a) for a in list_agent_instances()]
                 _json_response(self, 200, {'agents': agents})
+                return
+            # v2.2.0: audioclaw catalog 模板列表(自定义 tab 浏览 200+ 内置 role 用)
+            if path == '/api/role_catalog':
+                from .audioclaw_writer import is_catalog_available, list_role_catalog
+                if not is_catalog_available():
+                    _json_response(self, 200, {'ok': False, 'reason': 'catalog_unavailable', 'roles': []})
+                    return
+                roles = [{
+                    'role_id': r.role_id, 'name': r.name,
+                    'vibe': r.vibe, 'category': r.category,
+                } for r in list_role_catalog()]
+                _json_response(self, 200, {'ok': True, 'roles': roles})
                 return
             if path == '/api/models':
                 # 给前端列出可选模型 + 默认首席秘书模型 + 自动分配的轮询顺序参考。
@@ -307,6 +322,153 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 _json_response(self, 200, {'ok': True})
                 return
 
+            # v2.1.0 自动建群: 议题 → 推荐 agent + mode + 群名
+            # v2.2.0: 增加 catalog 候选 — 已实例化池没的可推荐 role_id,前端弹窗征求用户后实例化
+            if path == '/api/auto_compose_team':
+                body = _read_json_body(self)
+                topic = (body.get('topic') or '').strip()
+                if not topic:
+                    _json_response(self, 400, {'error': 'topic 必填'})
+                    return
+                ep = discover_endpoint()
+                if not ep:
+                    _json_response(self, 200, {'ok': False, 'reason': 'no_endpoint'})
+                    return
+                all_agents = list_agent_instances()
+                pubs = [{
+                    'id': a.id, 'name': a.name,
+                    'vibe': (a.identity_md or '')[:200],
+                } for a in all_agents]
+
+                # 取 catalog 列表(audioclaw 未安装/registry 不可用时为空,功能优雅降级)
+                from .audioclaw_writer import list_role_catalog, is_catalog_available
+                catalog_roles = []
+                if is_catalog_available():
+                    catalog_roles = [{
+                        'role_id': r.role_id, 'name': r.name,
+                        'vibe': r.vibe, 'category': r.category,
+                    } for r in list_role_catalog()]
+
+                from .moderator import auto_compose_team
+                result = auto_compose_team(
+                    endpoint=ep, topic=topic,
+                    available_agents=pubs,
+                    available_roles=catalog_roles,
+                )
+                if not result:
+                    _json_response(self, 200, {'ok': True, **result})
+                    return
+
+                # 把 recommended_agent_ids 还原成完整 agent 对象(前端展示用)
+                id_to_a = {a.id: a for a in all_agents}
+                recs = []
+                for aid in result.get('recommended_agent_ids') or []:
+                    a = id_to_a.get(aid)
+                    if a:
+                        recs.append({
+                            'id': a.id, 'name': a.name,
+                            'vibe': (a.identity_md or '').splitlines()[0][:60] if a.identity_md else '',
+                        })
+                result['recommended_agents'] = recs
+
+                # 把 recommended_role_ids 还原成完整 role 对象(前端弹窗"是否替我创建"展示用)
+                role_id_to_r = {r['role_id']: r for r in catalog_roles}
+                role_recs = []
+                for rid in result.get('recommended_role_ids') or []:
+                    r = role_id_to_r.get(rid)
+                    if r:
+                        role_recs.append({
+                            'role_id': r['role_id'],
+                            'name': r['name'],
+                            'vibe': r['vibe'][:60] if r.get('vibe') else '',
+                            'category': r.get('category', ''),
+                        })
+                result['recommended_roles'] = role_recs
+
+                _json_response(self, 200, {'ok': True, **result})
+                return
+
+            # v2.2.0 批量实例化 catalog roles 为用户 agent
+            if path == '/api/instantiate_agents':
+                body = _read_json_body(self)
+                role_ids = body.get('role_ids') or []
+                if not isinstance(role_ids, list) or not role_ids:
+                    _json_response(self, 400, {'error': 'role_ids 必填(数组)'})
+                    return
+                from .audioclaw_writer import (
+                    is_catalog_available, instantiate_agent, get_role_template,
+                )
+                if not is_catalog_available():
+                    _json_response(self, 200, {
+                        'ok': False, 'reason': 'catalog_unavailable',
+                        'message': 'audioclaw catalog 或 registry 不可用(macOS 客户端未安装?)',
+                    })
+                    return
+                # v2.2.0 去重保护:catalog role 的 name 若已在已实例化池里,跳过(报 duplicate)
+                existing_names = {a.name for a in list_agent_instances()}
+                created = []
+                failed = []
+                skipped_duplicates = []
+                for rid in role_ids:
+                    rid = str(rid).strip()
+                    if not rid:
+                        continue
+                    rt = get_role_template(rid)
+                    if rt and rt.name in existing_names:
+                        skipped_duplicates.append({
+                            'role_id': rid, 'name': rt.name,
+                            'reason': '已有同名 agent',
+                        })
+                        continue
+                    try:
+                        info = instantiate_agent(rid)
+                        created.append({
+                            'role_id': rid,
+                            'agent_id': info['agent_id'],
+                            'name': info['name'],
+                        })
+                        existing_names.add(info['name'])  # 防同一批内重复
+                    except Exception as e:
+                        failed.append({
+                            'role_id': rid,
+                            'name': rt.name if rt else rid,
+                            'error': str(e)[:200],
+                        })
+                _json_response(self, 200, {
+                    'ok': True, 'created': created, 'failed': failed,
+                    'skipped_duplicates': skipped_duplicates,
+                })
+                return
+
+            # v2.1.0 P2: 议题-角色相关性预检
+            if path == '/api/match_agents_to_topic':
+                body = _read_json_body(self)
+                topic = (body.get('topic') or '').strip()
+                agent_ids = body.get('agent_ids') or []
+                if not topic or not agent_ids:
+                    _json_response(self, 400, {'error': 'topic 和 agent_ids 必填'})
+                    return
+                ep = discover_endpoint()
+                if not ep:
+                    _json_response(self, 200, {'matches': [], 'reason': 'no_endpoint'})
+                    return
+                all_agents = list_agent_instances()
+                agent_id_set = set(agent_ids)
+                selected = [a for a in all_agents if a.id in agent_id_set]
+                if not selected:
+                    _json_response(self, 200, {'matches': []})
+                    return
+                from .moderator import assess_agents_topic_relevance
+                pubs = [{
+                    'id': a.id, 'name': a.name,
+                    'vibe': (a.identity_md or '')[:200],
+                } for a in selected]
+                matches = assess_agents_topic_relevance(
+                    endpoint=ep, topic=topic, agents=pubs,
+                )
+                _json_response(self, 200, {'matches': matches})
+                return
+
             if path == '/api/chats':
                 # 强制要求先完成 onboarding
                 if get_secretary() is None:
@@ -370,8 +532,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if len(members) < 2:
                     _json_response(self, 400, {'error': '没有有效 agent'})
                     return
+                # v2.1.0 自由讨论
+                discussion_kind = (body.get('discussion_kind') or 'protocol')
+                freestyle_style = (body.get('freestyle_style') or '').strip()
+                freestyle_fallback_mode = (body.get('freestyle_fallback_mode') or 'quick')
                 chat = create_chat(name=name, members=members, initial_topic=initial_topic,
-                                   discussion_mode=discussion_mode)
+                                   discussion_mode=discussion_mode,
+                                   discussion_kind=discussion_kind,
+                                   freestyle_style=freestyle_style,
+                                   freestyle_fallback_mode=freestyle_fallback_mode)
                 # 如果有初始话题，立即作为用户消息发出
                 if initial_topic.strip():
                     runner = get_or_create_session(chat.id, _bus)
@@ -440,6 +609,23 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     runner.kick_member(aid)
                     _json_response(self, 200, {'ok': True})
                     return
+                if action == 'rename':
+                    # v2.1.0: chat 改名
+                    new_name = (body.get('name') or '').strip()
+                    if not new_name:
+                        _json_response(self, 400, {'error': 'name 不能为空'})
+                        return
+                    if len(new_name) > 60:
+                        _json_response(self, 400, {'error': 'name 长度不能超过 60'})
+                        return
+                    chat = get_chat(chat_id)
+                    if not chat:
+                        _json_response(self, 404, {'error': 'chat 找不到'})
+                        return
+                    chat.name = new_name
+                    update_chat(chat)
+                    _json_response(self, 200, {'ok': True, 'name': new_name})
+                    return
                 if action == 'pause':
                     runner.pause()
                     _json_response(self, 200, {'ok': True})
@@ -492,6 +678,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 is_running = runner.is_running()
         except Exception:
             pass
+        # v2.1.0: 实时拿 audioclaw 当前 agent name, 覆盖 ChatMember 里"邀请时刻快照"的旧名
+        # (用户在 audioclaw 改 IDENTITY.md 后, chat 里 chip 应同步显示新名)
+        try:
+            from .agent_loader import list_agent_instances
+            current_name_map = {a.id: a.name for a in list_agent_instances()}
+        except Exception:
+            current_name_map = {}
         return {
             'id': c.id, 'name': c.name,
             'created_at': c.created_at, 'updated_at': c.updated_at,
@@ -501,12 +694,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
             'final_summary': c.final_summary,
             'paused': c.paused,
             'discussion_mode': c.discussion_mode,
+            # v2.1.1 Bug #5: 透传自由讨论模式相关字段,前端 renderOutline 据 discussion_kind 切换"讨论进展/话题脉络"
+            'discussion_kind': getattr(c, 'discussion_kind', 'protocol'),
+            'freestyle_style': getattr(c, 'freestyle_style', ''),
+            'freestyle_fallback_mode': getattr(c, 'freestyle_fallback_mode', 'quick'),
             'is_running': is_running,
-            'members': [self._member_to_dict(m) for m in c.members],
+            'members': [self._member_to_dict(m, current_name_map) for m in c.members],
         }
 
-    def _member_to_dict(self, m: ChatMember) -> dict:
+    def _member_to_dict(self, m: ChatMember, current_name_map: dict = None) -> dict:
         d = asdict(m)
+        # v2.1.0: 用最新 name 覆盖快照名 (moderator 不在 audioclaw agents 列表里, 跳过)
+        if current_name_map and not m.is_moderator and m.agent_id in current_name_map:
+            d['name'] = current_name_map[m.agent_id]
         # 把当前生效的模型和家族标签也算出来给前端，前端不用再 join 一次
         info = get_model(m.model_override) if m.model_override else None
         d['model_info'] = {

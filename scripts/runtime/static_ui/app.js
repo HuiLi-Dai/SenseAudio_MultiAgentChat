@@ -59,6 +59,111 @@ const el = (tag, props = {}, ...children) => {
 const escapeHtml = (s) => String(s)
   .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
+// v2.1.0: 统一线性 SVG icon (参考 Lucide 风格, MIT). 替代 emoji 让风格跟 audioclaw 客户端一致.
+const _ICON_PATHS = {
+  lightbulb:   '<path d="M9 18h6"/><path d="M10 22h4"/><path d="M2 9a7 7 0 0 1 14 0c0 2.5-2 3.5-2 6H4c0-2.5-2-3.5-2-6Z" transform="translate(3 0)"/>',
+  puzzle:      '<path d="M19.439 7.85c-.049.322.059.648.289.878l1.568 1.568c.47.47.706 1.087.706 1.704s-.235 1.233-.706 1.704l-1.611 1.611a.98.98 0 0 1-.837.276c-.47-.07-.802-.48-.968-.925a2.501 2.501 0 1 0-3.214 3.214c.446.166.855.497.925.968a.979.979 0 0 1-.276.837l-1.61 1.61a2.404 2.404 0 0 1-1.705.707 2.402 2.402 0 0 1-1.704-.706l-1.568-1.568a1.026 1.026 0 0 0-.877-.29c-.493.074-.84.504-1.02.968a2.5 2.5 0 1 1-3.237-3.237c.464-.18.894-.527.967-1.02a1.026 1.026 0 0 0-.289-.877l-1.568-1.568A2.402 2.402 0 0 1 1.998 12c0-.617.236-1.234.706-1.704L4.23 8.77c.24-.24.581-.353.917-.303.515.077.877.528 1.073 1.01a2.5 2.5 0 1 0 3.259-3.259c-.482-.196-.933-.558-1.01-1.073-.05-.336.062-.676.303-.917l1.525-1.525A2.402 2.402 0 0 1 12 1.998c.617 0 1.234.236 1.704.706l1.568 1.568c.23.23.556.338.877.29.493-.074.84-.504 1.02-.968a2.5 2.5 0 1 1 3.237 3.237c-.464.18-.894.527-.967 1.02Z"/>',
+  search:      '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
+  microscope:  '<path d="M6 18h8"/><path d="M3 22h18"/><path d="M14 22a7 7 0 1 0 0-14h-1"/><path d="M9 14h2"/><path d="M9 12a2 2 0 0 1-2-2V6h6v4a2 2 0 0 1-2 2Z"/><path d="M12 6V3a1 1 0 0 0-1-1H9a1 1 0 0 0-1 1v3"/>',
+  vote:        '<path d="m9 12 2 2 4-4"/><path d="M5 7c0-1.1.9-2 2-2h10a2 2 0 0 1 2 2v12H5V7Z"/><path d="M22 19H2"/>',
+  checkcircle: '<path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/>',
+  paperclip:   '<path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 17.93 8.83l-8.57 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/>',
+  settings:    '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1Z"/>',
+  list:        '<line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/>',
+  chevronleft: '<polyline points="15 18 9 12 15 6"/>',
+  chevronright:'<polyline points="9 18 15 12 9 6"/>',
+  chevrondown: '<polyline points="6 9 12 15 18 9"/>',
+  send:        '<path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/>',
+  x:           '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+  plus:        '<path d="M5 12h14"/><path d="M12 5v14"/>',
+  copy:        '<rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
+  check:       '<polyline points="20 6 9 17 4 12"/>',
+  arrowdown:   '<line x1="12" y1="5" x2="12" y2="19"/><polyline points="19 12 12 19 5 12"/>',
+  // Bug[21] 二轮 — 系统通知里前缀 emoji 的 SVG 等价
+  speech:      '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2Z"/>',
+  flame:       '<path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z"/>',
+  mic:         '<path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/>',
+  pause:       '<rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/>',
+  play:        '<polygon points="6 3 20 12 6 21 6 3"/>',
+  stopcircle:  '<rect x="5" y="5" width="14" height="14" rx="2"/>',
+  alert:       '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><line x1="12" x2="12" y1="9" y2="13"/><line x1="12" x2="12.01" y1="17" y2="17"/>',
+};
+
+// system_notice 文本前缀 emoji → SVG icon 映射 (Bug[21] 二轮 轻量方案: 不改后端)
+const _SYSTEM_EMOJI_ICON = {
+  '💬': 'speech',
+  '🔥': 'flame',
+  '🎙': 'mic',
+  '⏸️': 'pause',  '⏸': 'pause',
+  '▶️': 'play',  '▶': 'play',
+  '⏹️': 'stopcircle', '⏹': 'stopcircle',
+  '⚠️': 'alert', '⚠': 'alert',
+};
+// 把 text 开头第一个匹配到的 emoji 摘出来,返回 [iconName, restText]; 无匹配返 [null, text]
+function extractLeadingSystemEmoji(text) {
+  if (!text) return [null, text || ''];
+  // 按 key 长度从长到短匹配,避免 ⏸ 抢在 ⏸️ 前
+  const keys = Object.keys(_SYSTEM_EMOJI_ICON).sort((a, b) => b.length - a.length);
+  const trimmed = text.trimStart();
+  for (const k of keys) {
+    if (trimmed.startsWith(k)) {
+      return [_SYSTEM_EMOJI_ICON[k], trimmed.slice(k.length).trimStart()];
+    }
+  }
+  return [null, text];
+}
+function icon(name, size = 16) {
+  const path = _ICON_PATHS[name] || '';
+  const wrap = document.createElement('span');
+  wrap.className = 'svg-icon';
+  wrap.innerHTML = `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">${path}</svg>`;
+  return wrap;
+}
+// v2.1.0: 启动时把 HTML 里的几处 emoji 替换为 SVG icon
+function bootIcons() {
+  // 左下角 ⚙ 设置按钮
+  const settingsBtn = document.getElementById('btn-settings');
+  if (settingsBtn && settingsBtn.textContent.trim() === '⚙') {
+    settingsBtn.textContent = '';
+    settingsBtn.appendChild(icon('settings', 16));
+  }
+  // composer 附件 📎
+  document.querySelectorAll('.composer-actions .icon-btn').forEach(label => {
+    if (label.textContent.includes('📎')) {
+      const input = label.querySelector('input');
+      label.textContent = '';
+      label.appendChild(icon('paperclip', 18));
+      if (input) label.appendChild(input);
+    }
+  });
+  // outline 标题 "📋 讨论进展" → list icon + "讨论进展"
+  const outlineTitle = document.querySelector('.outline-title');
+  if (outlineTitle && outlineTitle.textContent.includes('📋')) {
+    outlineTitle.textContent = '';
+    outlineTitle.appendChild(icon('list', 14));
+    outlineTitle.appendChild(document.createTextNode('讨论进展'));
+  }
+  // outline 抽屉把手箭头 ▶ → chevron-left (因为展开状态时箭头朝左指"收起方向")
+  const handleArrow = document.querySelector('.outline-handle-arrow');
+  if (handleArrow) {
+    handleArrow.textContent = '';
+    handleArrow.appendChild(icon('chevronleft', 12));
+  }
+  // onboarding 末尾的 inline ⚙
+  document.querySelectorAll('.inline-settings-icon').forEach(el => {
+    if (el.textContent.trim() === '⚙') {
+      el.textContent = '';
+      el.appendChild(icon('settings', 14));
+    }
+  });
+  // onboarding 第三屏 illust "📋" — 用 list icon 大一号
+  const obIllust = document.querySelector('.onboarding-illust');
+  if (obIllust && obIllust.textContent.trim() === '📋') {
+    obIllust.textContent = '';
+    obIllust.appendChild(icon('list', 48));
+  }
+}
+
 const fmtTime = (ts) => {
   const d = new Date(ts * 1000);
   const pad = (n) => String(n).padStart(2, '0');
@@ -327,8 +432,15 @@ function renderChatHeader() {
   }
   header.classList.remove('empty');
   const c = state.activeChat;
+  // v2.1.0: .name 和 .actions 在第一行;.members 独占第二行整行宽,避免 chip 挤在左半边
   const left = el('div', { class: 'left' });
-  left.appendChild(el('div', { class: 'name' }, c.name));
+  // v2.1.0: 群名加 hover 编辑按钮(铅笔图标),点击进入 inline 编辑
+  const nameEl = el('div', {
+    class: 'name',
+    title: '点击编辑群名',
+    onclick: () => startEditChatName(c.id, c.name),
+  }, c.name);
+  left.appendChild(nameEl);
   const members = el('div', { class: 'members' });
   for (const m of c.members) {
     const chip = el('span', { class: 'member-chip' }, m.name);
@@ -354,19 +466,54 @@ function renderChatHeader() {
     }
     members.appendChild(chip);
   }
-  left.appendChild(members);
   header.appendChild(left);
 
   const actions = el('div', { class: 'actions' });
+
+  // v2.1.0: 按 chat 现状决定显示哪些决策按钮 — 避免错时机点导致误操作 (Bug[10])
+  const msgs = state.messages || [];
+  const hasFinal = !!c.final_summary;
+  const hasAnalysis = msgs.some(m => m.kind === 'analysis_panel');
+  const hasDebate = msgs.some(m => m.kind === 'debate_utterance');
+  const hasProposal = msgs.some(m => m.kind === 'proposal_panel' || m.kind === 'consolidated_panel');
+  // 是否在等用户决定继续/投票 (sealed_rounds 20/30 条提示后会暂停,messages 末尾有"未收口"提示)
+  const lastMsg = msgs[msgs.length - 1];
+  const awaitingContinue = !hasFinal && lastMsg
+    && lastMsg.kind === 'message' && lastMsg.role === 'moderator'
+    && /未收口/.test(lastMsg.text || '');
+
+  // 邀请: 总能加新成员
   actions.appendChild(el('button', { class: 'btn-secondary', onclick: openInviteModal }, '+ 邀请'));
-  actions.appendChild(el('button', { class: 'btn-warn', onclick: requestVote }, '开始投票'));
-  actions.appendChild(el('button', { class: 'btn-warn', onclick: forceClose }, '采纳当前讨论'));
-  if (c.final_summary) {
+
+  if (hasFinal) {
+    // final 后: 推翻 / 归档 (不再显示开始投票/采纳,语义已结束)
     actions.appendChild(el('button', { class: 'btn-secondary', onclick: overturnVote }, '推翻 / 重新讨论'));
     actions.appendChild(el('button', { class: 'btn-secondary', onclick: archiveSummary }, '归档结论'));
+  } else if (hasAnalysis || hasDebate) {
+    // 分析/辩论已发生 → 可以投票或采纳。20/30 条卡顿时"开始投票"高亮主按钮
+    const voteBtn = el('button', {
+      class: awaitingContinue ? 'btn-primary' : 'btn-warn',
+      onclick: requestVote,
+      title: awaitingContinue ? '触发最终表态 + 投票' : '让专家进入投票阶段',
+    }, '开始投票');
+    actions.appendChild(voteBtn);
+    actions.appendChild(el('button', { class: 'btn-warn', onclick: forceClose, title: '基于当前讨论内容直接出推荐方向(无投票)' }, '采纳当前讨论'));
+  } else if (hasProposal) {
+    // 已抛方案但还没到 analysis: 投票按钮 disable + tooltip 说明
+    actions.appendChild(el('button', {
+      class: 'btn-warn',
+      attrs: { disabled: 'disabled' },
+      title: '当前还在 review/analysis 阶段,等专家分析完成后才能投票',
+    }, '开始投票'));
   }
+  // 完全初始 (没 proposal_panel) 时,只显示 + 邀请 / 删除 — 流程会自动从用户首条消息触发
+
   actions.appendChild(el('button', { class: 'btn-danger', onclick: deleteChat, title: '永久删除该会话（连同历史记录）' }, '删除会话'));
+  // v2.1.0: 协议大纲 toggle 已挪到右侧侧栏的"抽屉把手", 不再放 chat-header
   header.appendChild(actions);
+  // v2.1.0: members 作为 chat-header 直接子节点,独占整行(CSS 控制 flex-basis: 100%)
+  header.appendChild(members);
+  renderAwaitingDecision();
 }
 
 // ================ Render: messages ================
@@ -383,6 +530,7 @@ function renderMessages() {
         el('button', { class: 'btn-primary', onclick: openNewChatModal }, '新建一场群聊')
       ),
     ));
+    renderOutline();
     return;
   }
   box.classList.remove('empty');
@@ -395,6 +543,299 @@ function renderMessages() {
   updateNewMsgIndicator();
   attachMessagesScrollListener();
   scrollToBottom(true);
+  renderOutline();
+}
+
+// ================ Outline (v2.1.0) ================
+
+// 协议阶段固定顺序 — 即使尚未发生也会列出(灰色 pending 态). v2.1.0: emoji → SVG
+const OUTLINE_STAGES = [
+  { key: 'proposal_panel',     iconName: 'lightbulb',   title: '抛方案' },
+  { key: 'consolidated_panel', iconName: 'puzzle',      title: '合并方案' },
+  { key: 'merge_review_panel', iconName: 'search',      title: '合并审查' },
+  { key: 'analysis_panel',     iconName: 'microscope',  title: '交叉分析' },
+  { key: 'vote_panel',         iconName: 'vote',        title: '投票' },
+  { key: 'final_summary',      iconName: 'checkcircle', title: '最终汇总' },
+];
+const OUTLINE_KIND_META = Object.fromEntries(OUTLINE_STAGES.map(s => [s.key, s]));
+// outline-item 当前展开的 stage key 集合(per chat 记忆)
+const _outlineExpanded = new Set();
+
+function loadOutlineVisible() {
+  // v2.1.0: 默认展开 — localStorage 未设时返 true
+  const v = localStorage.getItem('outline_visible');
+  return v === null ? true : v === '1';
+}
+function saveOutlineVisible(v) {
+  localStorage.setItem('outline_visible', v ? '1' : '0');
+}
+function applyOutlineVisibility(v) {
+  const aside = $('#chat-outline');
+  if (!aside) return;
+  aside.classList.toggle('collapsed', !v);  // handle 永远显示, collapsed 时只隐藏 body
+}
+function toggleOutline() {
+  const next = !loadOutlineVisible();
+  saveOutlineVisible(next);
+  applyOutlineVisibility(next);
+  if (next) renderOutline();
+}
+
+function _outlineSubText(msg) {
+  if (!msg) return '';
+  const ex = msg.extra || {};
+  if (msg.kind === 'consolidated_panel') {
+    const n = (ex.consolidated || []).length;
+    return `${n} 个共识方案`;
+  }
+  if (msg.kind === 'merge_review_panel') {
+    const reviews = ex.reviews || ex.decisions || [];
+    const accept = reviews.filter(d => /接受|同意/.test(d.decision || '')).length;
+    const total = reviews.length;
+    return total ? `${accept}/${total} 接受合并` : '审查完成';
+  }
+  if (msg.kind === 'analysis_panel') {
+    const n = (ex.analyses || []).filter(a => !a.error).length;
+    return `${n} 位专家分析完成`;
+  }
+  if (msg.kind === 'vote_panel') {
+    const tally = ex.tally || {};
+    const entries = Object.entries(tally).sort((a, b) => b[1] - a[1]);
+    if (entries.length === 0) return '投票完成';
+    const [topCid, topCount] = entries[0];
+    return `领先 ${topCid}: ${topCount} 票`;
+  }
+  if (msg.kind === 'final_summary') {
+    return '首席秘书已给出最终判断';
+  }
+  if (msg.kind === 'proposal_panel') {
+    const n = (ex.proposals || []).length;
+    return `${n} 位专家提出方案`;
+  }
+  return '';
+}
+
+// 把每个阶段的 panel msg 详细数据展开成 inline 摘要 DOM
+function _outlineDetailEl(msg) {
+  if (!msg) return el('div', { class: 'outline-detail-empty' }, '(暂无)');
+  const ex = msg.extra || {};
+  const detail = el('div', { class: 'outline-detail' });
+  if (msg.kind === 'proposal_panel') {
+    for (const p of (ex.proposals || [])) {
+      if (p.error) continue;
+      detail.appendChild(el('div', { class: 'outline-detail-row' },
+        el('div', { class: 'outline-detail-head' }, p.agent_name || ''),
+        el('div', { class: 'outline-detail-body' }, (p.summary || '').slice(0, 80)),
+      ));
+    }
+  } else if (msg.kind === 'consolidated_panel') {
+    for (const c of (ex.consolidated || [])) {
+      detail.appendChild(el('div', { class: 'outline-detail-row' },
+        el('div', { class: 'outline-detail-head' }, `${c.cid} · ${c.concept || ''}`),
+        el('div', { class: 'outline-detail-body' }, (c.key_choices || c.rationale || '').slice(0, 80)),
+      ));
+    }
+  } else if (msg.kind === 'merge_review_panel') {
+    const reviews = ex.reviews || ex.decisions || [];
+    for (const r of reviews) {
+      const isAccept = /接受|同意/.test(r.decision || '');
+      detail.appendChild(el('div', { class: 'outline-detail-row' },
+        el('div', { class: 'outline-detail-head' },
+          el('span', { class: isAccept ? 'tag-accept' : 'tag-dissent' }, isAccept ? '✓' : '✕'),
+          ' ' + (r.agent_name || ''),
+        ),
+        el('div', { class: 'outline-detail-body' }, (r.text || r.reason || '').slice(0, 80)),
+      ));
+    }
+  } else if (msg.kind === 'analysis_panel') {
+    // 按 preferred_cid 分组列出每位专家
+    const byCid = {};
+    for (const a of (ex.analyses || [])) {
+      if (a.error || !a.preferred_cid) continue;
+      (byCid[a.preferred_cid] = byCid[a.preferred_cid] || []).push(a.agent_name);
+    }
+    for (const cid of Object.keys(byCid).sort()) {
+      detail.appendChild(el('div', { class: 'outline-detail-row' },
+        el('div', { class: 'outline-detail-head' }, `${cid} (${byCid[cid].length} 倾向)`),
+        el('div', { class: 'outline-detail-body' }, byCid[cid].join('、')),
+      ));
+    }
+  } else if (msg.kind === 'vote_panel') {
+    const tally = ex.tally || {};
+    const votes = ex.votes || [];
+    const voterByCid = {};
+    for (const v of votes) {
+      if (v.error) continue;
+      (voterByCid[v.voted_for_cid] = voterByCid[v.voted_for_cid] || []).push(v.agent_name);
+    }
+    const sorted = Object.entries(tally).sort((a, b) => b[1] - a[1]);
+    for (const [cid, count] of sorted) {
+      detail.appendChild(el('div', { class: 'outline-detail-row' },
+        el('div', { class: 'outline-detail-head' }, `${cid}: ${count} 票`),
+        el('div', { class: 'outline-detail-body' }, (voterByCid[cid] || []).join('、')),
+      ));
+    }
+  } else if (msg.kind === 'final_summary') {
+    // 取 final 文本前 3 段或前 240 字
+    const text = (msg.text || '').slice(0, 240);
+    detail.appendChild(el('div', { class: 'outline-detail-body', style: 'white-space:pre-wrap' }, text + (msg.text && msg.text.length > 240 ? '...' : '')));
+  }
+  if (!detail.childElementCount) {
+    detail.appendChild(el('div', { class: 'outline-detail-empty' }, '(此阶段未产生详细数据)'));
+  }
+  return detail;
+}
+
+// v2.1.0 自由讨论侧栏: 话题脉络(简化版 — 群内大事记)
+function renderFreestyleTimeline(box) {
+  const msgs = state.messages || [];
+  // 抽"大事件":用户消息 / 系统通知 / 协议切换 / final / 加入退出
+  const events = [];
+  for (const m of msgs) {
+    if (m.sender_id === 'user' && m.kind === 'message') {
+      events.push({ ts: m.timestamp, type: 'user', text: (m.text || '').slice(0, 40), id: m.id });
+    } else if (m.kind === 'system_notice') {
+      const txt = m.text || '';
+      // 只保留"已加入/已将/识别到任务/阶段 X/N条上限/⚠错误"
+      if (/已加入|已将|识别到任务|阶段|未收口|⚠️|后台错误/.test(txt)) {
+        events.push({ ts: m.timestamp, type: 'sys', text: txt.slice(0, 50), id: m.id });
+      }
+    } else if (m.kind === 'final_summary') {
+      events.push({ ts: m.timestamp, type: 'final', text: '协议讨论收口 — final', id: m.id });
+    }
+  }
+  if (events.length === 0) {
+    box.appendChild(el('div', { class: 'outline-empty' }, '群刚建,还没有事件'));
+    return;
+  }
+  const list = el('div', { class: 'freestyle-timeline' });
+  for (const ev of events.slice(-30)) {  // 最多展示最近 30 条事件
+    const d = new Date(ev.ts * 1000);
+    const tstr = `${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}`;
+    const dotCls = ev.type === 'user' ? 'tl-dot-user'
+                 : ev.type === 'final' ? 'tl-dot-final'
+                 : 'tl-dot-sys';
+    const row = el('div', {
+      class: 'freestyle-timeline-row',
+      onclick: () => jumpToMessage(ev.id),
+      style: 'cursor: pointer',
+    });
+    row.appendChild(el('span', { class: `tl-dot ${dotCls}` }, ''));
+    row.appendChild(el('span', { class: 'tl-time' }, tstr));
+    row.appendChild(el('span', { class: 'tl-text' }, ev.text));
+    list.appendChild(row);
+  }
+  box.appendChild(list);
+}
+
+function renderOutline() {
+  const aside = $('#chat-outline');
+  if (!aside) return;
+  const box = $('#outline-items');
+  if (!box) return;
+  box.innerHTML = '';
+  if (!state.activeChat) {
+    box.appendChild(el('div', { class: 'outline-empty' }, '未选中群聊'));
+    return;
+  }
+  // v2.1.0: 侧栏标题随 discussion_kind 自适应
+  const isFreestyle = state.activeChat.discussion_kind === 'freestyle';
+  const titleEl = document.querySelector('.outline-title');
+  const handleLabel = document.querySelector('.outline-handle-label');
+  if (titleEl) {
+    titleEl.innerHTML = '';
+    titleEl.appendChild(icon('list', 14));
+    titleEl.appendChild(document.createTextNode(isFreestyle ? '话题脉络' : '讨论进展'));
+  }
+  if (handleLabel) handleLabel.textContent = isFreestyle ? '话题脉络' : '讨论进展';
+  // freestyle 模式渲染话题脉络(简化版:群内大事记),而非协议流水线
+  if (isFreestyle) {
+    renderFreestyleTimeline(box);
+    return;
+  }
+  // 按 kind 索引现有 panel 消息
+  const msgByKind = {};
+  for (const m of (state.messages || [])) {
+    if (OUTLINE_KIND_META[m.kind]) msgByKind[m.kind] = m;  // 同 kind 保留最新一条
+  }
+  // 第一个未完成的 stage 在 chat 仍 running 时视为"进行中"
+  const isRunning = !!state.activeChat?.is_running;
+  let runningIdx = -1;
+  for (let i = 0; i < OUTLINE_STAGES.length; i++) {
+    if (!msgByKind[OUTLINE_STAGES[i].key]) { runningIdx = i; break; }
+  }
+
+  OUTLINE_STAGES.forEach((stage, i) => {
+    const msg = msgByKind[stage.key];
+    let status;
+    if (msg) status = 'done';
+    else if (isRunning && i === runningIdx) status = 'running';
+    else status = 'pending';
+
+    const expanded = _outlineExpanded.has(stage.key);
+    const item = el('div', { class: `outline-item state-${status}${expanded ? ' expanded' : ''}` });
+    const row = el('div', { class: 'outline-item-row' });
+    // 序号气泡 / 图标 / 标题 都在 row 里水平居中
+    row.appendChild(el('span', { class: 'outline-item-num' }, String(i + 1)));
+    const main = el('div', {
+      class: 'outline-item-main',
+      onclick: () => msg && jumpToMessage(msg.id),
+      style: msg ? 'cursor: pointer' : 'cursor: default',
+    });
+    const iconWrap = el('span', { class: 'outline-item-icon' });
+    iconWrap.appendChild(icon(stage.iconName, 14));
+    main.appendChild(iconWrap);
+    main.appendChild(el('span', { class: 'outline-item-title' }, stage.title));
+    row.appendChild(main);
+    const sub = _outlineSubText(msg);
+    // 状态: done ✓ / running spinner / pending ◌
+    const statusEl = el('span', { class: 'outline-item-status' });
+    if (status === 'done') statusEl.textContent = '✓';
+    else if (status === 'running') statusEl.appendChild(el('span', { class: 'spinner' }));
+    else statusEl.textContent = '◌';
+    row.appendChild(statusEl);
+    // 展开按钮(只在已完成时有意义)
+    if (status === 'done') {
+      const expandBtn = el('button', {
+        class: 'outline-item-expand',
+        title: expanded ? '收起详情' : '展开详情',
+        onclick: (e) => {
+          e.stopPropagation();
+          if (_outlineExpanded.has(stage.key)) _outlineExpanded.delete(stage.key);
+          else _outlineExpanded.add(stage.key);
+          renderOutline();
+        },
+      });
+      expandBtn.appendChild(icon(expanded ? 'chevrondown' : 'chevronright', 12));
+      row.appendChild(expandBtn);
+    }
+    item.appendChild(row);
+    // 详情区(展开时)
+    if (expanded && status === 'done') {
+      item.appendChild(_outlineDetailEl(msg));
+    }
+    // 最后一个 stage 无 connector,sub 留在 item 内独行;其他 stage 的 sub 跟 connector 并排
+    const isLast = i === OUTLINE_STAGES.length - 1;
+    if (sub && isLast) item.appendChild(el('div', { class: 'outline-item-sub last-stage-sub' }, sub));
+    box.appendChild(item);
+    // 阶段之间的连接箭头:SVG ↓ + sub 文字水平并排
+    if (!isLast) {
+      const conn = el('div', { class: `outline-connector connector-${status}` });
+      conn.appendChild(icon('arrowdown', 14));
+      if (sub) conn.appendChild(el('span', { class: 'outline-connector-sub' }, sub));
+      box.appendChild(conn);
+    }
+  });
+}
+
+function jumpToMessage(msgId) {
+  if (!msgId) return;
+  // renderMessageEl 给每条加 data-message-id 属性
+  const target = document.querySelector(`[data-message-id="${msgId}"]`);
+  if (!target) return;
+  target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  target.classList.add('outline-item-flash');
+  setTimeout(() => target.classList.remove('outline-item-flash'), 1800);
 }
 
 // 8 套柔和渐变（红/橙/黄/绿/青/蓝/紫/粉），按 agent_id 哈希映射 → 同一个 agent 永远同色
@@ -511,6 +952,15 @@ function renderProposalBody(p) {
   wrap.appendChild(_pField('方案概要', p.summary));
   wrap.appendChild(_pField('关键选择', p.key_choices));
   wrap.appendChild(_pField('为什么', p.rationale));
+  // v2.1.0 Bug[23]: 命名/文案/代码等创意议题的具体产物
+  if (p.output && p.output.trim()) {
+    const outRow = el('div', { class: 'position-field proposal-output' });
+    outRow.appendChild(el('span', { class: 'position-field-label' }, '具体产物：'));
+    const val = el('div', { class: 'position-field-val proposal-output-body' });
+    val.textContent = p.output;
+    outRow.appendChild(val);
+    wrap.appendChild(outRow);
+  }
   return wrap;
 }
 
@@ -765,6 +1215,15 @@ function renderProposalPanelBody(proposals) {
       row.appendChild(_pField('方案', p.summary));
       row.appendChild(_pField('关键选择', p.key_choices));
       row.appendChild(_pField('为什么', p.rationale));
+      // v2.1.0 Bug[23]: 折叠原文里也要包含具体产物清单
+      if (p.output && p.output.trim()) {
+        const outRow = el('div', { class: 'position-field proposal-output' });
+        outRow.appendChild(el('span', { class: 'position-field-label' }, '具体产物：'));
+        const val = el('div', { class: 'position-field-val proposal-output-body' });
+        val.textContent = p.output;
+        outRow.appendChild(val);
+        row.appendChild(outRow);
+      }
     }
     rawWrap.appendChild(row);
   }
@@ -809,8 +1268,9 @@ function renderAnalysisPanelBody(analyses, consolidated) {
         attrs: { style: `width: ${pct}%` },
       }));
       row.appendChild(barWrap);
-      row.appendChild(el('span', { class: 'vote-tally-count' },
-        `${count} 倾向 · ${(prefByAgent[cid] || []).join('、')}`));
+      const voters = (prefByAgent[cid] || []).join('、');
+      const countText = `${count} 倾向 · ${voters}`;
+      row.appendChild(el('span', { class: 'vote-tally-count', title: countText }, countText));
       dist.appendChild(row);
     }
     meta.appendChild(dist);
@@ -1051,9 +1511,26 @@ function renderMessageEl(m) {
   } else if (m.kind === 'vote_panel' && m.extra && Array.isArray(m.extra.votes)) {
     bubble.appendChild(renderVotePanelBody(m.extra.votes, m.extra.tally || {}, m.extra.consolidated || []));
   } else {
-    const content = el('span', {});
-    content.innerHTML = renderMessageText(m.text || '', m.mentioned || []);
-    bubble.appendChild(content);
+    // 系统通知:前缀 emoji 换 SVG icon (Bug[21] 二轮)
+    if (isSys) {
+      const [iconName, rest] = extractLeadingSystemEmoji(m.text || '');
+      if (iconName) {
+        const ic = icon(iconName, 14);
+        ic.classList.add('system-notice-icon');
+        bubble.appendChild(ic);
+        const content = el('span', {});
+        content.innerHTML = renderMessageText(rest, m.mentioned || []);
+        bubble.appendChild(content);
+      } else {
+        const content = el('span', {});
+        content.innerHTML = renderMessageText(m.text || '', m.mentioned || []);
+        bubble.appendChild(content);
+      }
+    } else {
+      const content = el('span', {});
+      content.innerHTML = renderMessageText(m.text || '', m.mentioned || []);
+      bubble.appendChild(content);
+    }
   }
 
   // attachments
@@ -1071,10 +1548,49 @@ function renderMessageEl(m) {
     bubble.appendChild(atts);
   }
 
+  // v2.1.0: hover 时右上角"复制"按钮 — 系统消息(无内容价值)不加
+  if (!isSys) {
+    bubble.appendChild(buildCopyBtn(m, bubble));
+  }
+
   body.appendChild(bubble);
   wrapper.appendChild(body);
 
   return wrapper;
+}
+
+function buildCopyBtn(m, bubble) {
+  const btn = document.createElement('button');
+  btn.className = 'msg-copy-btn';
+  btn.type = 'button';
+  btn.title = '复制内容';
+  btn.setAttribute('aria-label', '复制消息内容');
+  btn.appendChild(icon('copy', 13));
+  btn.addEventListener('click', async (e) => {
+    e.stopPropagation();
+    // 优先 m.text;结构化气泡 m.text 多为空,fallback 取 bubble 内文(去掉按钮自身)
+    let txt = (m.text || '').trim();
+    if (!txt) {
+      const clone = bubble.cloneNode(true);
+      clone.querySelectorAll('.msg-copy-btn').forEach(n => n.remove());
+      txt = (clone.innerText || '').trim();
+    }
+    if (!txt) return;
+    try {
+      await navigator.clipboard.writeText(txt);
+      btn.classList.add('copied');
+      btn.innerHTML = '';
+      btn.appendChild(icon('check', 13));
+      setTimeout(() => {
+        btn.classList.remove('copied');
+        btn.innerHTML = '';
+        btn.appendChild(icon('copy', 13));
+      }, 1200);
+    } catch (err) {
+      console.error('clipboard write failed', err);
+    }
+  });
+  return btn;
 }
 
 function renderMessageText(text, mentioned) {
@@ -1170,8 +1686,45 @@ async function openChat(chatId) {
   renderChatHeader();
   renderMessages();
   $('#composer').classList.remove('hidden');
+  renderAwaitingDecision();
   // 初始化发送/停止按钮状态
   setRunningState(!!state.activeChat.is_running);
+}
+
+function getAwaitingDecisionState() {
+  const msgs = state.messages || [];
+  const lastMsg = msgs[msgs.length - 1];
+  const hasFinal = !!state.activeChat?.final_summary;
+  const awaitingContinue = !hasFinal && lastMsg
+    && lastMsg.kind === 'message' && lastMsg.role === 'moderator'
+    && /未收口/.test(lastMsg.text || '');
+  return { awaitingContinue, lastMsg };
+}
+
+function renderAwaitingDecision() {
+  const host = $('#awaiting-decision');
+  if (!host) return;
+  host.innerHTML = '';
+  const { awaitingContinue } = getAwaitingDecisionState();
+  host.classList.toggle('hidden', !awaitingContinue);
+  if (!awaitingContinue) return;
+
+  const copy = el('div', { class: 'awaiting-copy' });
+  copy.appendChild(el('strong', {}, '讨论暂停，等待你的选择'));
+  copy.appendChild(el('span', {}, '专家已经聊到上限。继续一轮，或直接进入最终表态与投票。'));
+  host.appendChild(copy);
+
+  const actions = el('div', { class: 'awaiting-actions' });
+  actions.appendChild(el('button', {
+    class: 'btn-secondary',
+    onclick: async () => {
+      const input = $('#input');
+      if (input) input.value = '继续';
+      await sendUserMessage();
+    },
+  }, '继续讨论'));
+  actions.appendChild(el('button', { class: 'btn-primary', onclick: requestVote }, '进入投票'));
+  host.appendChild(actions);
 }
 
 // 切换发送 ↔ 停止 按钮（VSCode 风格）
@@ -1271,6 +1824,20 @@ function renderAttachPreview() {
 function openNewChatModal() {
   $('#new-chat-name').value = '';
   $('#new-chat-topic').value = '';
+  // v2.1.0 自动建群: 重置 auto tab 状态
+  const autoTopicEl = $('#auto-topic');
+  const autoNameEl = $('#auto-name');
+  const autoResultEl = $('#auto-result');
+  if (autoTopicEl) autoTopicEl.value = '';
+  if (autoNameEl) autoNameEl.value = '';
+  if (autoResultEl) { autoResultEl.style.display = 'none'; autoResultEl.innerHTML = ''; }
+  // v2.2.0: 重置 inline 调整区
+  const teamArea = $('#auto-team');
+  if (teamArea) teamArea.style.display = 'none';
+  window.__autoTeamRefresh = null;
+  // v2.1.1: 默认智能组建 tab(原 manual)
+  switchNewChatTab('auto');
+
   const avail = $('#available-agents');
   const sel = $('#selected-agents');
   avail.innerHTML = '';
@@ -1280,12 +1847,72 @@ function openNewChatModal() {
   // 每个被选中的 agent 各自的 model 选择:'auto' / '' / 真实 model_id
   // Map<agent_id, model_id_string>
   const memberModels = new Map();
-  // "自动分配多模型"勾选状态——存在 modal 容器的 dataset 上,在 refresh 之间保留
-  const autoAssignBox = $('#new-chat-auto-assign');
-  if (autoAssignBox) {
-    autoAssignBox.checked = true;
-    autoAssignBox.onchange = () => refresh();
+  // v2.2.0: 智能模式下"待 catalog 实例化"的 role 列表 — 用户点"创建群聊"时统一弹确认并真创建
+  // Map<role_id, {role_id, name, vibe, category}>
+  const pendingRoles = new Map();
+  // v2.1.0: 多/单模型选项移除,默认永远多模型分流(后端 round-robin)。
+  // agent 级模型仍可在 chat header 点 chip 单独调整。
+  const isAutoDefault = true;
+
+  // v2.1.0 自动建群: tab 切换 + 自动组队
+  $('#tab-manual').onclick = () => switchNewChatTab('manual');
+  $('#tab-auto').onclick = () => switchNewChatTab('auto');
+  // v2.1.0 自由讨论: kind 切换显示 protocol/freestyle 子选项
+  document.querySelectorAll('input[name="discussion-kind"]').forEach(r => {
+    r.onchange = () => {
+      const kind = document.querySelector('input[name="discussion-kind"]:checked')?.value || 'protocol';
+      const protoEl = $('#protocol-options');
+      const freeEl = $('#freestyle-options');
+      if (protoEl) protoEl.style.display = (kind === 'protocol') ? '' : 'none';
+      if (freeEl) freeEl.style.display = (kind === 'freestyle') ? '' : 'none';
+    };
+  });
+  // 默认协议
+  const protocolRadio = document.querySelector('input[name="discussion-kind"][value="protocol"]');
+  if (protocolRadio) protocolRadio.checked = true;
+  $('#protocol-options').style.display = '';
+  $('#freestyle-options').style.display = 'none';
+  // v2.2.0: 自定义 tab "+ 浏览 catalog 模板"
+  const browseBtn = $('#btn-browse-catalog');
+  if (browseBtn) {
+    browseBtn.onclick = () => showCatalogBrowserModal(memberModels, isAutoDefault);
   }
+  $('#btn-auto-compose').onclick = async () => {
+    const topic = $('#auto-topic').value.trim();
+    if (!topic) {
+      alert('请先填写议题');
+      return;
+    }
+    const composeBtn = $('#btn-auto-compose');
+    composeBtn.disabled = true;
+    composeBtn.textContent = '正在分析议题...';
+    try {
+      const resp = await api.post('/api/auto_compose_team', { topic });
+      if (!resp.ok || !resp.recommended_agents) {
+        autoResultEl.innerHTML = `<div class="hint warn">自动组队失败: ${resp.reason || '未知原因'}</div>`;
+        autoResultEl.style.display = 'block';
+        return;
+      }
+      // v2.2.0: 推荐成功后,memberModels = LLM 推荐的已实例化 agent,pendingRoles = catalog 补缺
+      // 直接展开调整区,用户可继续增删
+      memberModels.clear();
+      pendingRoles.clear();
+      for (const a of (resp.recommended_agents || [])) {
+        memberModels.set(a.id, isAutoDefault ? 'auto' : '');
+      }
+      for (const r of (resp.recommended_roles || [])) {
+        pendingRoles.set(r.role_id, r);
+      }
+      renderAutoComposeResult(resp);
+      renderAutoTeam(resp, memberModels, pendingRoles, isAutoDefault);
+    } catch (e) {
+      autoResultEl.innerHTML = `<div class="hint warn">自动组队失败: ${e.message}</div>`;
+      autoResultEl.style.display = 'block';
+    } finally {
+      composeBtn.disabled = false;
+      composeBtn.textContent = '系统帮我组队 ✨';
+    }
+  };
   // v1.6.1 讨论模式三选一:每次打开默认快速模式
   const modeQuickRadio = document.querySelector('input[name="discussion-mode"][value="quick"]');
   if (modeQuickRadio) modeQuickRadio.checked = true;
@@ -1293,7 +1920,7 @@ function openNewChatModal() {
   function refresh() {
     avail.innerHTML = '';
     sel.innerHTML = '';
-    const isAuto = autoAssignBox ? autoAssignBox.checked : true;
+    const isAuto = isAutoDefault;
     for (const a of state.agents) {
       const isSelected = memberModels.has(a.id);
       const onClick = () => {
@@ -1304,7 +1931,7 @@ function openNewChatModal() {
 
       if (isSelected) {
         // 已选 — 一行 = 名字 + vibe + model 下拉
-        const left = el('div', { class: 'sel-agent-info', onclick: onClick },
+        const left = el('div', { class: 'sel-agent-info' },
           el('div', { class: 'name' }, a.name),
           el('div', { class: 'vibe' }, a.vibe || a.identity_excerpt || ''),
         );
@@ -1329,7 +1956,15 @@ function openNewChatModal() {
         }
         // 阻止下拉框点击冒泡到外层 (避免点 select 时取消选中)
         sel_.addEventListener('click', (e) => e.stopPropagation());
-        const item = el('li', { class: 'sel-agent-row' },
+        // li 整行可点 → 退选,委托给 onClick;点到模型下拉时不触发
+        const item = el('li', {
+          class: 'sel-agent-row',
+          style: 'cursor: pointer',
+          onclick: (e) => {
+            if (e.target.closest('.sel-agent-model')) return;
+            onClick();
+          },
+        },
           left,
           el('div', { class: 'sel-agent-model' }, sel_),
         );
@@ -1345,6 +1980,8 @@ function openNewChatModal() {
     $('#selected-count').textContent = `(${memberModels.size})`;
   }
   refresh();
+  // v2.1.0 自动建群: 暴露 refresh 给 auto tab 的"应用推荐"按钮
+  window.__newChatRefresh = refresh;
 
   const btn = $('#btn-create-chat');
   btn.disabled = false;
@@ -1355,11 +1992,36 @@ function openNewChatModal() {
       alert('至少选 1 个 Agent');
       return;
     }
-    btn.disabled = true;
-    btn.textContent = '创建中...';
     const name = $('#new-chat-name').value.trim();
     const topic = $('#new-chat-topic').value.trim();
-    const isAuto = autoAssignBox ? autoAssignBox.checked : true;
+
+    // v2.1.0 P2: 议题-角色相关性预检 — 有议题时才检查,否则跳过
+    if (topic && memberModels.size >= 2) {
+      btn.disabled = true;
+      btn.textContent = '检查 agent 相关性...';
+      try {
+        const resp = await api.post('/api/match_agents_to_topic', {
+          topic,
+          agent_ids: Array.from(memberModels.keys()),
+        });
+        const lowRel = (resp.matches || []).filter(m => m.score < 30);
+        if (lowRel.length > 0) {
+          const proceed = await showLowRelevanceModal(lowRel, memberModels);
+          if (!proceed) {
+            btn.disabled = false;
+            btn.textContent = '创建并开始';
+            return;
+          }
+        }
+      } catch (e) {
+        console.warn('相关性预检失败,跳过', e);
+        // 预检失败不阻断创建
+      }
+    }
+
+    btn.disabled = true;
+    btn.textContent = '创建中...';
+    const isAuto = isAutoDefault;
     // 把 'auto' 翻译成 后端可识别的 'auto'(后端会跑 round-robin)
     // 空字符串 = 跟随 audioclaw 全局,不设 override
     const member_models = {};
@@ -1368,6 +2030,16 @@ function openNewChatModal() {
     }
     const modeRadio = document.querySelector('input[name="discussion-mode"]:checked');
     const discussionMode = modeRadio ? modeRadio.value : 'quick';
+    // v2.1.0 自由讨论字段
+    const kindRadio = document.querySelector('input[name="discussion-kind"]:checked');
+    const discussionKind = kindRadio ? kindRadio.value : 'protocol';
+    const presetStyle = $('#freestyle-style')?.value || '';
+    const customStyle = $('#freestyle-style-custom')?.value?.trim() || '';
+    // 自定义文本 + 预设拼一起;只有预设就只发预设
+    const freestyleStyle = customStyle
+      ? (presetStyle ? `${presetStyle} + ${customStyle}` : customStyle)
+      : presetStyle;
+    const freestyleFallback = $('#freestyle-fallback')?.value || 'quick';
     try {
       const created = await api.post('/api/chats', {
         name,
@@ -1376,6 +2048,9 @@ function openNewChatModal() {
         member_models,
         auto_assign_models: isAuto,
         discussion_mode: discussionMode,
+        discussion_kind: discussionKind,
+        freestyle_style: freestyleStyle,
+        freestyle_fallback_mode: freestyleFallback,
       });
       closeAllModals();
       await loadChats();
@@ -1387,6 +2062,46 @@ function openNewChatModal() {
       btn.textContent = '创建并开始';
     }
   };
+
+// v2.1.0 P2: 低相关性 agent 警告 modal — 返回 Promise<bool> (true=继续, false=取消)
+async function showLowRelevanceModal(lowRel, memberModels) {
+  return new Promise((resolve) => {
+    const overlay = el('div', { class: 'modal-overlay' });
+    const card = el('div', { class: 'modal-card', style: 'max-width: 480px' });
+    const head = el('header', { class: 'modal-header' });
+    head.appendChild(el('div', { class: 'title' }, '以下 agent 跟议题相关性较低'));
+    card.appendChild(head);
+    const body = el('div', { class: 'modal-body' });
+    body.appendChild(el('p', { style: 'margin-bottom: 12px; color: var(--text-muted); font-size: 13px' },
+      `这些 agent 加入可能跑题,影响讨论质量。建议移除或者保留(用户决定)。`));
+    const ul = el('ul', { style: 'margin: 8px 0; padding-left: 20px' });
+    for (const m of lowRel) {
+      ul.appendChild(el('li', { style: 'margin: 6px 0' },
+        `${m.name} (${m.score}/100) — ${m.reason || '相关性低'}`));
+    }
+    body.appendChild(ul);
+    card.appendChild(body);
+    const foot = el('div', { class: 'modal-foot', style: 'display:flex;gap:8px;justify-content:flex-end;padding:12px 16px' });
+    foot.appendChild(el('button', {
+      class: 'btn-secondary',
+      onclick: () => { document.body.removeChild(overlay); resolve(false); },
+    }, '取消(我再调整)'));
+    foot.appendChild(el('button', {
+      class: 'btn-secondary',
+      onclick: () => {
+        for (const m of lowRel) memberModels.delete(m.agent_id);
+        document.body.removeChild(overlay); resolve(true);
+      },
+    }, '移除这些'));
+    foot.appendChild(el('button', {
+      class: 'btn-primary',
+      onclick: () => { document.body.removeChild(overlay); resolve(true); },
+    }, '全部保留'));
+    card.appendChild(foot);
+    overlay.appendChild(card);
+    document.body.appendChild(overlay);
+  });
+}
   $('#modal-new-chat').classList.remove('hidden');
 }
 
@@ -1418,7 +2133,11 @@ function openInviteModal() {
             model_id: sel_.value || undefined,
           });
           closeAllModals();
-          await openChat(state.activeChatId);
+          // v2.1.0: 局部刷新而非 openChat — openChat 会 renderMessages() 清掉
+          // 正在 streaming 的消息和 state.streamingMessages map, 导致后续 SSE chunk 丢失
+          state.activeChat = await api.get(`/api/chats/${state.activeChatId}`);
+          renderChatHeader();
+          await loadChats();
         } catch (err) {
           alert('邀请失败:' + err.message);
           inviteBtn.disabled = false;
@@ -1456,12 +2175,32 @@ function closeAllModals() {
   $$('.modal').forEach(m => m.classList.add('hidden'));
 }
 
+// v2.2.0: 全局 loading toast — 用于异步操作期间(智能模式创建群聊等)
+function showGlobalToast(msg) {
+  hideGlobalToast();
+  const toast = el('div', { class: 'global-toast', attrs: { id: '__global_toast' } });
+  toast.appendChild(el('div', { class: 'spinner' }));
+  toast.appendChild(el('span', { attrs: { id: '__global_toast_msg' } }, msg));
+  document.body.appendChild(toast);
+}
+function updateGlobalToast(msg) {
+  const msgEl = document.getElementById('__global_toast_msg');
+  if (msgEl) msgEl.textContent = msg;
+}
+function hideGlobalToast() {
+  const toast = document.getElementById('__global_toast');
+  if (toast) toast.remove();
+}
+
 // ================ Chat actions ================
 
 async function kickAgent(agentId) {
   if (!confirm('踢出该 agent？')) return;
   await api.post(`/api/chats/${state.activeChatId}/kick`, { agent_id: agentId });
-  await openChat(state.activeChatId);
+  // v2.1.0: 局部刷新而非 openChat — 同 invite, 避免清掉 streaming
+  state.activeChat = await api.get(`/api/chats/${state.activeChatId}`);
+  renderChatHeader();
+  await loadChats();
 }
 
 async function stopDiscussion() {
@@ -1490,6 +2229,472 @@ async function overturnVote() {
 async function archiveSummary() {
   const r = await api.post(`/api/chats/${state.activeChatId}/archive`, {});
   alert(`已归档到: ${r.path || '(未知)'}`);
+}
+
+// v2.1.0 自动建群: tab 切换
+function switchNewChatTab(tab) {
+  document.querySelectorAll('.modal-tab').forEach(t => t.classList.toggle('active', t.dataset.tab === tab));
+  document.querySelectorAll('.tab-pane').forEach(p => {
+    p.style.display = (p.id === 'tab-pane-' + tab) ? '' : 'none';
+  });
+  // 自动 tab 时隐藏 footer 的"创建并开始"按钮(因为推荐后会跳到 manual tab 再创建)
+  const footer = document.querySelector('#modal-new-chat .modal-footer');
+  if (footer) footer.style.display = (tab === 'auto') ? 'none' : '';
+}
+
+// v2.2.0: 渲染推荐结果摘要(只显示信息,操作按钮在 #auto-team 区域)
+function renderAutoComposeResult(resp) {
+  const autoResultEl = $('#auto-result');
+  const typeLabels = {
+    decision: '方向决策类', creative: '创意穷举类',
+    task_execution: '任务执行类', research: '调研分析类', chitchat: '闲聊类',
+  };
+  const modeLabels = {
+    quick: '⚡ 快速', discuss: '💬 研讨',
+    roast: '🔥 互怼', freestyle: '🗨 自由讨论',
+  };
+  const cmpLabels = { small: '简单', medium: '中等', large: '复杂' };
+
+  autoResultEl.innerHTML = '';
+  const head = el('div', { style: 'background: var(--bg-elev); padding: 12px; border-radius: 8px; margin-bottom: 10px' });
+  head.appendChild(el('div', { style: 'font-weight: 600; margin-bottom: 6px' }, '系统推荐'));
+  head.appendChild(el('div', { class: 'hint muted', style: 'font-size: 12px; margin-bottom: 4px' },
+    `议题类型: ${typeLabels[resp.topic_type] || resp.topic_type} · ` +
+    `复杂度: ${cmpLabels[resp.complexity] || resp.complexity} · ` +
+    `推荐模式: ${modeLabels[resp.recommended_mode] || resp.recommended_mode}`));
+  if (resp.reasoning) {
+    head.appendChild(el('div', { class: 'hint muted', style: 'font-size: 12px; font-style: italic' },
+      '理由: ' + resp.reasoning));
+  }
+  autoResultEl.appendChild(head);
+  autoResultEl.style.display = 'block';
+}
+
+// v2.2.0: 把 LLM 推荐的群聊类型/讨论强度 radio 选上(创建群聊时用)
+function _applyComposeSettings(resp) {
+  const modeRadio = document.querySelector(`input[name="discussion-mode"][value="${resp.recommended_mode}"]`);
+  if (modeRadio) modeRadio.checked = true;
+  const kindValue = (resp.recommended_mode === 'freestyle') ? 'freestyle' : 'protocol';
+  const kindRadio = document.querySelector(`input[name="discussion-kind"][value="${kindValue}"]`);
+  if (kindRadio) {
+    kindRadio.checked = true;
+    kindRadio.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+}
+
+// v2.2.0: 推荐成功后展开 #auto-team — chip 列表(已实例化 + 待创建) + 4 个按钮
+function renderAutoTeam(resp, memberModels, pendingRoles, isAutoDefault) {
+  const area = $('#auto-team');
+  const chipsEl = $('#auto-team-chips');
+  const countEl = $('#auto-team-count');
+
+  const renderChips = () => {
+    chipsEl.innerHTML = '';
+    const total = memberModels.size + pendingRoles.size;
+    if (total === 0) {
+      chipsEl.appendChild(el('div', { class: 'hint muted', style: 'font-size: 12px' }, '还没有 agent,请用下方按钮添加'));
+    }
+    // 已实例化的 chip
+    for (const aid of memberModels.keys()) {
+      const a = (state.agents || []).find(x => x.id === aid);
+      if (!a) continue;
+      const chip = el('div', {
+        style: 'display:inline-flex; align-items:center; gap:6px; padding: 4px 10px; background: var(--bg); border: 1px solid var(--border); border-radius: 14px; font-size: 13px',
+      });
+      chip.appendChild(el('span', {}, a.name));
+      chip.appendChild(el('button', {
+        type: 'button',
+        style: 'border:none; background:transparent; cursor:pointer; font-size: 16px; color: var(--text-muted); padding: 0; line-height: 1',
+        onclick: () => { memberModels.delete(aid); renderChips(); },
+      }, '×'));
+      chipsEl.appendChild(chip);
+    }
+    // 待创建的 catalog role chip(虚线边框 + 待创建标签)
+    for (const [rid, r] of pendingRoles.entries()) {
+      const chip = el('div', {
+        style: 'display:inline-flex; align-items:center; gap:6px; padding: 4px 10px; background: var(--bg); border: 1px dashed var(--accent, #5b8def); border-radius: 14px; font-size: 13px; color: var(--accent, #5b8def)',
+        title: '待创建 — 点"创建群聊"时会从 catalog 实例化',
+      });
+      chip.appendChild(el('span', {}, r.name));
+      chip.appendChild(el('span', { style: 'font-size: 10px; opacity: 0.7' }, '待创建'));
+      chip.appendChild(el('button', {
+        type: 'button',
+        style: 'border:none; background:transparent; cursor:pointer; font-size: 16px; padding: 0; line-height: 1; color: var(--accent, #5b8def)',
+        onclick: () => { pendingRoles.delete(rid); renderChips(); },
+      }, '×'));
+      chipsEl.appendChild(chip);
+    }
+    countEl.textContent = `(${total})`;
+  };
+  window.__autoTeamRefresh = renderChips;
+  renderChips();
+
+  $('#auto-team-add-existing').onclick = () => showSelectExistingModal(memberModels, isAutoDefault);
+  $('#auto-team-add-catalog').onclick = () => showCatalogBrowserModal(memberModels, isAutoDefault, pendingRoles);
+  $('#auto-team-cancel').onclick = () => {
+    area.style.display = 'none';
+    $('#auto-result').style.display = 'none';
+    $('#auto-result').innerHTML = '';
+    memberModels.clear();
+    pendingRoles.clear();
+    window.__autoTeamRefresh = null;
+  };
+  $('#auto-team-create').onclick = async () => {
+    if (memberModels.size + pendingRoles.size === 0) {
+      alert('至少选 1 个 Agent');
+      return;
+    }
+    // 1) 若有 pendingRoles 弹确认
+    if (pendingRoles.size > 0) {
+      const names = Array.from(pendingRoles.values()).map(r => r.name).join('、');
+      if (!confirm(`下面 ${pendingRoles.size} 位在 audioclaw 还未添加,系统将从内置 catalog 替您创建:\n\n${names}\n\n创建后会出现在 audioclaw 客户端,可随时删除。`)) {
+        return;
+      }
+    }
+    // 2) 立刻关闭 modal,主页面显示 loading toast — 然后异步执行 instantiate + create
+    const hasPending = pendingRoles.size > 0;
+    closeAllModals();
+    showGlobalToast(hasPending ? '正在添加内置 agent…' : '正在创建群聊…');
+    let instantiateFailed = [];   // 暂存部分失败,toast 关闭后再 alert,避免被 toast 遮住
+    try {
+      // 2a) 实例化 catalog pending
+      if (hasPending) {
+        const r = await api.post('/api/instantiate_agents', {
+          role_ids: Array.from(pendingRoles.keys()),
+        });
+        if (!r.ok) {
+          throw new Error(r.message || r.reason || 'instantiate 失败');
+        }
+        if ((r.failed || []).length > 0) {
+          instantiateFailed = r.failed;
+        }
+        await loadAgents();
+        for (const c of (r.created || [])) {
+          memberModels.set(c.agent_id, isAutoDefault ? 'auto' : '');
+        }
+        // 后端拒绝了的同名 role → 把已有同名 agent 加进群(用户期望的"加入这个角色"仍实现)
+        for (const s of (r.skipped_duplicates || [])) {
+          const existing = (state.agents || []).find(a => a.name === s.name);
+          if (existing && !memberModels.has(existing.id)) {
+            memberModels.set(existing.id, isAutoDefault ? 'auto' : '');
+          }
+        }
+        pendingRoles.clear();
+        updateGlobalToast('正在创建群聊…');
+      }
+      // 2b) 创建 chat — 智能模式跳过相关性预检(LLM 已经推荐过)
+      const recMode = resp.recommended_mode || 'quick';
+      const isFreestyle = recMode === 'freestyle';
+      const member_models = {};
+      for (const [aid, mid] of memberModels.entries()) member_models[aid] = mid;
+      const created = await api.post('/api/chats', {
+        name: ($('#auto-name').value || '').trim() || resp.recommended_name || '',
+        member_ids: Array.from(memberModels.keys()),
+        initial_topic: $('#auto-topic').value.trim(),
+        member_models,
+        auto_assign_models: isAutoDefault,
+        discussion_mode: isFreestyle ? 'quick' : recMode,
+        discussion_kind: isFreestyle ? 'freestyle' : 'protocol',
+        freestyle_style: '',
+        freestyle_fallback_mode: 'quick',
+      });
+      await loadChats();
+      await openChat(created.id);
+    } catch (e) {
+      alert('创建失败: ' + (e.message || e));
+      return;
+    } finally {
+      hideGlobalToast();
+    }
+    // toast 已关 → 现在 alert 部分失败提示(否则会被 toast 遮住)
+    if (instantiateFailed.length > 0) {
+      alert(`群已创建,但下面 ${instantiateFailed.length} 位 agent 创建失败,未加入群:\n\n` +
+        instantiateFailed.map(f => `· ${f.name}: ${f.error}`).join('\n') +
+        '\n\n可在群内点"邀请"手动重试或从其他模板创建。');
+    }
+  };
+
+  area.style.display = '';
+}
+
+// v2.2.0: 从已实例化池里选 agent 加入(智能模式调整区用)
+// Rule 3a: 显示全部已实例化 agent;已加进群的 disable + "✓ 已加入"标识
+// 同名 agent (audioclaw 池里可能有历史遗留的同名实例) 在 UI 层按 name dedup,只显一份
+async function showSelectExistingModal(memberModels, isAutoDefault) {
+  const rawAgents = state.agents || [];
+  if (rawAgents.length === 0) {
+    alert('暂无已实例化 agent。可以从 catalog 添加新 agent。');
+    return;
+  }
+  // 按 name 去重:同名 agent 优先取"已在群里"的那个 id;否则取第一个
+  const selectedAgentNames = new Set();
+  for (const aid of memberModels.keys()) {
+    const a = rawAgents.find(x => x.id === aid);
+    if (a && a.name) selectedAgentNames.add(a.name);
+  }
+  const seen = new Set();
+  const allAgents = [];
+  for (const a of rawAgents) {
+    if (!a.name || seen.has(a.name)) continue;
+    seen.add(a.name);
+    const sameName = rawAgents.filter(x => x.name === a.name);
+    const inGroup = sameName.find(x => memberModels.has(x.id));
+    allAgents.push(inGroup || sameName[0]);
+  }
+  const dupCount = rawAgents.length - allAgents.length;
+  const overlay = el('div', { class: 'modal-overlay' });
+  const card = el('div', {
+    class: 'modal-card',
+    style: 'max-width: 480px; width: 480px; max-height: 70vh; display:flex; flex-direction:column',
+  });
+  const head = el('header', { class: 'modal-header' });
+  const remainingCount = allAgents.filter(a => !selectedAgentNames.has(a.name)).length;
+  head.appendChild(el('div', { class: 'title' }, `选择要加入的 agent (${remainingCount}/${allAgents.length} 可选)`));
+  head.appendChild(el('button', {
+    class: 'icon-btn',
+    type: 'button',
+    onclick: () => document.body.removeChild(overlay),
+  }, '✕'));
+  card.appendChild(head);
+  if (dupCount > 0) {
+    const hint = el('div', {
+      style: 'padding: 8px 16px; font-size: 12px; color: var(--text-muted); background: var(--bg-elev); border-bottom: 1px solid var(--border)',
+    }, `提示:audioclaw 池里有 ${dupCount} 个同名重复 agent(历史遗留),已按名字合并展示。如需清理,请去 audioclaw 客户端手动删除。`);
+    card.appendChild(hint);
+  }
+  const listEl = el('div', { style: 'flex:1; overflow-y:auto; padding: 4px 16px 12px' });
+  for (const a of allAgents) {
+    const isSelected = selectedAgentNames.has(a.name);
+    const row = el('div', {
+      style: 'display:flex; align-items:center; gap:12px; padding: 10px 0; border-bottom: 1px solid var(--border)' + (isSelected ? '; opacity: 0.6' : ''),
+    });
+    const info = el('div', { style: 'flex:1; min-width:0' });
+    const nameRow = el('div', { style: 'display:flex; align-items:center; gap:6px; flex-wrap:wrap' });
+    nameRow.appendChild(el('strong', {}, a.name));
+    if (isSelected) {
+      nameRow.appendChild(el('span', {
+        style: 'font-size: 11px; color: var(--accent, #5b8def); background: var(--bg-elev); padding: 1px 6px; border-radius: 3px',
+      }, '✓ 已加入'));
+    }
+    info.appendChild(nameRow);
+    info.appendChild(el('div', {
+      style: 'font-size: 12px; color: var(--text-muted); margin-top: 2px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap',
+    }, a.vibe || a.identity_excerpt || '(无简介)'));
+    row.appendChild(info);
+    const addBtn = el('button', {
+      class: 'btn-secondary',
+      type: 'button',
+      style: 'padding: 4px 10px; flex-shrink: 0' + (isSelected ? '; color: var(--accent, #5b8def)' : ''),
+      attrs: isSelected ? { disabled: 'disabled' } : {},
+      onclick: () => {
+        if (selectedAgentNames.has(a.name)) return;  // 防御:同名已加的不再处理
+        memberModels.set(a.id, isAutoDefault ? 'auto' : '');
+        selectedAgentNames.add(a.name);
+        if (typeof window.__autoTeamRefresh === 'function') window.__autoTeamRefresh();
+        if (typeof window.__newChatRefresh === 'function') window.__newChatRefresh();
+        addBtn.textContent = '✓ 已加入';
+        addBtn.disabled = true;
+        addBtn.style.color = 'var(--accent, #5b8def)';
+        row.style.opacity = '0.6';
+      },
+    }, isSelected ? '✓ 已加入' : '+ 加入');
+    row.appendChild(addBtn);
+    listEl.appendChild(row);
+  }
+  card.appendChild(listEl);
+  overlay.appendChild(card);
+  document.body.appendChild(overlay);
+}
+
+// v2.2.0: catalog browser — 从 audioclaw 211 个内置模板选
+//   pendingRoles 非 null → lazy 模式:加进 pendingRoles 不调 instantiate API(智能模式用)
+//   pendingRoles == null → 旧行为:点添加立即调 API 真创建(自定义 tab 用)
+async function showCatalogBrowserModal(memberModels, isAutoDefault, pendingRoles = null) {
+  const lazy = !!pendingRoles;
+  let resp;
+  try {
+    resp = await api.get('/api/role_catalog');
+  } catch (e) {
+    alert('拉取 catalog 失败: ' + e.message);
+    return;
+  }
+  if (!resp.ok || !(resp.roles || []).length) {
+    alert('audioclaw catalog 不可用(' + (resp.reason || 'unknown') + ')');
+    return;
+  }
+  const allRoles = resp.roles;
+  const categories = Array.from(new Set(allRoles.map(r => r.category).filter(Boolean))).sort();
+  const existingNames = new Set((state.agents || []).map(a => a.name));
+  const pendingRoleIds = lazy ? new Set([...pendingRoles.keys()]) : new Set();
+
+  const overlay = el('div', { class: 'modal-overlay' });
+  const card = el('div', {
+    class: 'modal-card',
+    style: 'max-width: 720px; width: 720px; max-height: 80vh; display:flex; flex-direction:column',
+  });
+
+  const head = el('header', { class: 'modal-header' });
+  head.appendChild(el('div', { class: 'title' }, `浏览 audioclaw catalog (${allRoles.length} 个模板)`));
+  head.appendChild(el('button', {
+    class: 'icon-btn',
+    type: 'button',
+    onclick: () => document.body.removeChild(overlay),
+  }, '✕'));
+  card.appendChild(head);
+
+  const filterBar = el('div', {
+    style: 'padding: 12px 16px; display:flex; gap:8px; border-bottom: 1px solid var(--border)',
+  });
+  const searchInput = el('input', {
+    type: 'text', placeholder: '搜索名字或简介...',
+    style: 'flex:1; padding: 6px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--text)',
+  });
+  const categorySelect = el('select', {
+    style: 'padding: 6px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--text)',
+  });
+  categorySelect.appendChild(el('option', { value: '' }, '全部分类'));
+  for (const c of categories) {
+    categorySelect.appendChild(el('option', { value: c }, c));
+  }
+  filterBar.appendChild(searchInput);
+  filterBar.appendChild(categorySelect);
+  card.appendChild(filterBar);
+
+  const listEl = el('div', { style: 'flex:1; overflow-y:auto; padding: 4px 16px 12px' });
+  card.appendChild(listEl);
+
+  const renderList = () => {
+    const kw = searchInput.value.trim().toLowerCase();
+    const cat = categorySelect.value;
+    listEl.innerHTML = '';
+    let n = 0;
+    let hiddenDupCount = 0;
+    for (const r of allRoles) {
+      if (cat && r.category !== cat) continue;
+      if (kw && !((r.name || '').toLowerCase().includes(kw) || (r.vibe || '').toLowerCase().includes(kw))) continue;
+      // Rule 1: audioclaw 池里已有同名 agent → 直接跳过不显示(避免重复创建污染 audioclaw)
+      if (existingNames.has(r.name)) {
+        hiddenDupCount++;
+        continue;
+      }
+      const alreadyAddedInGroup = lazy && pendingRoleIds.has(r.role_id);
+      const row = el('div', {
+        style: 'display:flex; align-items:center; gap:12px; padding: 10px 0; border-bottom: 1px solid var(--border)' + (alreadyAddedInGroup ? '; opacity: 0.6' : ''),
+      });
+      const info = el('div', { style: 'flex:1; min-width:0' });
+      const nameRow = el('div', { style: 'display:flex; align-items:center; gap:6px; flex-wrap:wrap' });
+      nameRow.appendChild(el('strong', {}, r.name));
+      if (r.role_id) {
+        nameRow.appendChild(el('span', {
+          style: 'font-size: 10px; color: var(--text-muted); font-family: ui-monospace, monospace; opacity: 0.7',
+        }, r.role_id));
+      }
+      if (r.category) {
+        nameRow.appendChild(el('span', {
+          style: 'font-size: 11px; color: var(--text-muted); background: var(--bg-elev); padding: 1px 6px; border-radius: 3px',
+        }, r.category));
+      }
+      // Rule 3b: lazy 模式下,当前群里已 pending 的 role → disable + "✓ 已加入"
+      if (alreadyAddedInGroup) {
+        nameRow.appendChild(el('span', {
+          style: 'font-size: 11px; color: var(--accent, #5b8def); background: var(--bg-elev); padding: 1px 6px; border-radius: 3px',
+        }, '✓ 已加入'));
+      }
+      info.appendChild(nameRow);
+      info.appendChild(el('div', {
+        style: 'font-size: 12px; color: var(--text-muted); margin-top: 2px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap',
+      }, r.vibe || '(无简介)'));
+      row.appendChild(info);
+
+      const addBtn = el('button', {
+        class: 'btn-secondary',
+        type: 'button',
+        style: 'padding: 4px 10px; flex-shrink: 0' + (alreadyAddedInGroup ? '; color: var(--accent, #5b8def)' : ''),
+        attrs: alreadyAddedInGroup ? { disabled: 'disabled' } : {},
+        onclick: async () => {
+          // lazy 模式:加进 pendingRoles,不调 API
+          if (lazy) {
+            pendingRoles.set(r.role_id, { role_id: r.role_id, name: r.name, vibe: r.vibe, category: r.category });
+            pendingRoleIds.add(r.role_id);
+            if (typeof window.__autoTeamRefresh === 'function') window.__autoTeamRefresh();
+            addBtn.textContent = '✓ 已加入';
+            addBtn.disabled = true;
+            addBtn.style.color = 'var(--accent, #5b8def)';
+            row.style.opacity = '0.6';
+            return;
+          }
+          // 非 lazy 模式(自定义 tab):立即调 API 真创建
+          if (!confirm(`确认从 catalog 创建 "${r.name}" 并加入群?\n\n创建后会出现在 audioclaw 客户端,可随时删除。`)) return;
+          addBtn.disabled = true;
+          addBtn.textContent = '创建中...';
+          try {
+            const r2 = await api.post('/api/instantiate_agents', { role_ids: [r.role_id] });
+            if (!r2.ok) {
+              alert('创建失败: ' + (r2.message || r2.reason || '未知'));
+              addBtn.disabled = false;
+              addBtn.textContent = '+ 添加';
+              return;
+            }
+            if ((r2.failed || []).length > 0) {
+              alert('创建失败: ' + r2.failed.map(f => f.error).join('\n'));
+              addBtn.disabled = false;
+              addBtn.textContent = '+ 添加';
+              return;
+            }
+            await loadAgents();
+            for (const c of (r2.created || [])) {
+              memberModels.set(c.agent_id, isAutoDefault ? 'auto' : '');
+              existingNames.add(c.name);
+            }
+            if (typeof window.__newChatRefresh === 'function') window.__newChatRefresh();
+            addBtn.textContent = '✓ 已加入';
+            addBtn.style.color = 'var(--accent, #5b8def)';
+          } catch (e) {
+            alert('创建失败: ' + e.message);
+            addBtn.disabled = false;
+            addBtn.textContent = '+ 添加';
+          }
+        },
+      }, alreadyAddedInGroup ? '✓ 已加入' : '+ 添加');
+      row.appendChild(addBtn);
+      listEl.appendChild(row);
+      n++;
+    }
+    if (n === 0) {
+      listEl.appendChild(el('div', {
+        style: 'padding: 24px; text-align: center; color: var(--text-muted)',
+      }, '没有匹配的 catalog 模板'));
+    }
+  };
+
+  searchInput.oninput = renderList;
+  categorySelect.onchange = renderList;
+  renderList();
+
+  overlay.appendChild(card);
+  document.body.appendChild(overlay);
+}
+
+// v2.1.0: chat header 群名 inline 编辑
+async function startEditChatName(chatId, currentName) {
+  const newName = prompt('修改群名:', currentName || '');
+  if (newName === null) return;  // 用户取消
+  const trimmed = newName.trim();
+  if (!trimmed || trimmed === currentName) return;
+  try {
+    await api.post(`/api/chats/${chatId}/rename`, { name: trimmed });
+    // 立即更新前端状态
+    if (state.activeChat && state.activeChat.id === chatId) {
+      state.activeChat.name = trimmed;
+    }
+    for (const c of (state.chats || [])) {
+      if (c.id === chatId) c.name = trimmed;
+    }
+    renderChatHeader();
+    renderChatList();
+  } catch (e) {
+    alert('改名失败: ' + e.message);
+  }
 }
 
 async function deleteChat() {
@@ -1530,12 +2735,26 @@ function handleEvent(event) {
     appendChunk(p.message_id, p.token);
   } else if (t === 'message_end') {
     finalizeStreamingMessage(p.message);
+    // v2.1.0: 活跃 chat 收到新消息时,本地同步 updated_at 让左侧时间"刚刚"立即生效
+    const active = state.chats.find(c => c.id === state.activeChatId);
+    if (active) {
+      active.updated_at = Date.now() / 1000;
+      renderChatList();
+    }
+    // v2.1.0: 如果是 outline 关注的节点(consolidated/vote/final 等), 更新右侧大纲
+    if (OUTLINE_KIND_META[p.message?.kind]) renderOutline();
+    renderChatHeader();
+    renderAwaitingDecision();
   } else if (t === 'system_notice') {
     // 已经被持久化了，message_end 会处理
   } else if (t === 'chat_state') {
     // 实时同步发送/停止按钮状态
     if (typeof p.running === 'boolean') {
       setRunningState(p.running);
+    }
+    if (p.state === 'awaiting_user_continue_or_vote') {
+      renderChatHeader();
+      renderAwaitingDecision();
     }
     // 投票后才会推 awaiting_user_after_vote，需要刷新整个 chat 拿 final_summary
     if (p.state === 'awaiting_user_after_vote') {
@@ -1622,7 +2841,6 @@ function bindEvents() {
     }
   });
   bindMentionAutocomplete();
-  bindThoughtsToggle();
   $('#input').addEventListener('paste', async (e) => {
     const items = e.clipboardData?.items || [];
     for (const it of items) {
@@ -1804,39 +3022,6 @@ function bindMentionAutocomplete() {
   });
 }
 
-// ================ Thoughts toggle ================
-
-function loadThoughtsVisible() {
-  return localStorage.getItem('thoughts_visible') === '1';
-}
-function saveThoughtsVisible(v) {
-  localStorage.setItem('thoughts_visible', v ? '1' : '0');
-}
-
-function applyThoughtsVisibility(visible) {
-  document.body.classList.toggle('thoughts-hidden', !visible);
-  const btn = $('#btn-toggle-thoughts');
-  if (btn) {
-    btn.setAttribute('aria-pressed', visible ? 'true' : 'false');
-    // 两种状态用同长度同结构的文案，避免气泡宽度跳变
-    const tip = visible
-      ? '隐藏首席秘书路由思考（已开启）'
-      : '显示首席秘书路由思考（已关闭）';
-    btn.setAttribute('data-tip', tip);
-    btn.setAttribute('aria-label', tip);
-  }
-}
-
-function bindThoughtsToggle() {
-  const btn = $('#btn-toggle-thoughts');
-  if (!btn) return;
-  applyThoughtsVisibility(loadThoughtsVisible());
-  btn.addEventListener('click', () => {
-    const next = !loadThoughtsVisible();
-    saveThoughtsVisible(next);
-    applyThoughtsVisibility(next);
-  });
-}
 
 // ================ Toast ================
 
@@ -2095,6 +3280,15 @@ document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('ob-back')?.addEventListener('click', onboardingBack);
   document.getElementById('btn-settings')?.addEventListener('click', openSettings);
   document.getElementById('btn-save-settings')?.addEventListener('click', saveSettings);
+  // v2.1.0: outline handle (中部抽屉把手) 切换展开/折叠 + 首次启动应用状态
+  document.getElementById('btn-toggle-outline')?.addEventListener('click', toggleOutline);
+  applyOutlineVisibility(loadOutlineVisible());
+  // v2.1.0: 把 HTML 里的 emoji 替换成 SVG 线性图标 (与 audioclaw 客户端风格统一)
+  bootIcons();
+  // v2.1.0: 每 30s 重 render 左侧 chat-list,让相对时间(刚刚→几分钟前→...)自然走
+  setInterval(() => {
+    if (state.chats && state.chats.length) renderChatList();
+  }, 30000);
   // onboarding 中的输入变化时清掉 conflict 提示
   document.getElementById('ob-name')?.addEventListener('input', () => {
     $('#ob-name-conflict').classList.add('hidden');

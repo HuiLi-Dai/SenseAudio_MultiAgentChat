@@ -294,8 +294,18 @@ def decide(
 
 @dataclass
 class ClassifyResult:
-    """首席秘书看完用户消息后的分类结果。"""
-    action: str  # 'start_protocol' | 'direct_answer'
+    """首席秘书看完用户消息后的分类结果。
+
+    v2.1.0: action 扩到 6 类。前 2 个是核心决策,后 4 个是对当前讨论的元动作,主要作为按钮的兜底
+    (用户在输入框敲自然语言时也能触发对应的 request_* 方法)。
+    """
+    action: str
+    # 'start_protocol'   — 新议题,走 5 阶段流水线
+    # 'direct_answer'    — 首席秘书直接回答
+    # 'force_vote'       — 用户想立刻投票(等价 chat-header"开始投票"按钮)
+    # 'force_close'      — 用户想采纳当前讨论出 final(等价"采纳当前讨论")
+    # 'overturn'         — 用户想推翻当前 final 重来(等价"推翻 / 重新讨论")
+    # 'continue_debate'  — 用户想继续讨论(等价"继续",仅在 20/30 条卡顿时有意义)
     direct_answer_text: str = ''  # 仅 direct_answer 时有值
     reason: str = ''
     raw: str = ''
@@ -304,36 +314,71 @@ class ClassifyResult:
 def _build_classify_prompt(
     *, user_info: UserInfo, members: List[AgentInstance],
     initial_topic: str, history: List[ChatMessage], user_message: str,
+    chat_state_hint: str = '',
 ) -> List[LlmMessage]:
     moderator_name = get_moderator_name()
     members_str = '、'.join([f'{a.name}' for a in members])
+    state_block = f'\n\n# 当前 chat 状态\n{chat_state_hint}\n' if chat_state_hint else ''
     sys = f'''你是"{moderator_name}",这场群聊的首席秘书—— **立意在所有专家之上的决策者**,代替用户主持会议。
-群里有这些专家:{members_str}。最初议题:{initial_topic}
-
+群里有这些专家:{members_str}。最初议题:{initial_topic}{state_block}
 你不是 dispatcher,不会指派单个专家依次发言。
-当用户消息进来时,你只需要做一个"分类决策":这条消息是不是值得动用全部专家走完整决策协议。
+当用户消息进来时,你需要做一个"分类决策":根据当前 chat 状态 + 用户消息,选最贴近的 action。
 
 可选 action:
 
-1. start_protocol — 用户提出了**值得多专家集体决策的议题**
-   适用:新方案/方向选择/产品决策/技术评估/复杂规划/任何"应该听多人声音"的问题
-   **触发后系统会自动跑 5 阶段沉默并发流水线**(抛方案 → 交叉分析 → 沉默投票 → 你做唱票 → 你 @用户),
-   你不需要管中间流程。
+1. start_protocol — 用户提出了**值得多专家集体决策的议题**(新方向/方案选择/技术评估等)
+   触发后系统跑完整 5 阶段流水线。
 
-2. direct_answer — 用户的消息适合你以"用户代理"身份**直接回答**,不动用专家
-   适用:闲聊/感谢/流程性问题/对刚才讨论的简短追问/确认状态
-   你需要给出一段直接回应用户的话(direct_answer_text 字段)。
+2. direct_answer — 用户消息适合你以"用户代理"身份**直接回答**,不动用专家
+   适用范围:闲聊/感谢/流程性问题/追问/确认状态/**对已有 final 的展开和扩写**
+   (例:用户已经有了 final_summary,要求你"基于刚才的方案输出落地文档/施工方案/代码示例/markdown 长文"——
+   这是基于既有结论的输出,不是新决策,**不要 start_protocol 重启流程**;选 direct_answer 把完整长文写到
+   direct_answer_text 字段里)。
+   **direct_answer_text 字段就是给用户的完整回复本身**,可短可长(短到一句话/长到 4000 字 markdown 都行)。
+   ⚠ 严禁:在 direct_answer_text 里写"我会输出..."/"好的,我即将..."/"请稍等..."这种元说明 —
+   你的下一句话**就是**回复本身,直接进入正文,不要前置任何承诺/等待/过场。
+
+3. force_vote — 用户想**立刻进入投票阶段**(等价 chat-header"开始投票"按钮)
+   触发关键词:"投票吧"/"开始投票"/"让大家表决"/"那就投吧"等。
+   仅在 chat 已有 proposal/analysis 时有意义(还在 phase_proposal 早期就喊投票应当 direct_answer 解释)。
+
+4. force_close — 用户想**采纳当前讨论直接出推荐**(等价"采纳当前讨论"按钮)
+   触发关键词:"我接受"/"采纳"/"就这个吧"/"不用投了"等。
+   注意:未投票就采纳会拿到不完整的推荐方向,你要在 direct_answer 里建议用户三思。
+
+5. overturn — 用户想**推翻当前 final 重新讨论**(等价"推翻 / 重新讨论"按钮,**不可逆**)
+   触发关键词:"不对"/"重来"/"推翻"/"换个方向"等,且 chat 必须已有 final_summary。
+   高风险动作:用户表述不明确时不要选 overturn,选 direct_answer 让用户确认。
+
+6. continue_debate — 用户想**继续当前讨论**(20/30 条卡顿时回复"继续"/"再说说")
+   仅在 chat 处于"自由讨论已 N 条但未收口"提示后有意义。
+
+7. chitchat — 用户在闲聊,不是发起任务/不是元动作。
+   **仅在 chat 处于 freestyle (自由讨论) 模式时有意义**。
+   触发场景: 用户分享日常 / 问 agent 想法 / 抒情 / 寒暄。
+   注意:用户在 freestyle 模式下"我想做个 X 工具,帮我分析"应该判 start_protocol(触发任务降级到协议讨论),
+   不是 chitchat。chitchat 只有"没有明确任务诉求"才选。
 
 判定原则:
-- 如果用户的消息是"应该让 N 个专家从不同角度想这件事"那就 start_protocol
-- 如果用户的消息只是日常对话或简短确认,你可以代他们回答的就 direct_answer
-- 不确定时默认 start_protocol(让多视角介入比缺席更好)
+- 优先看 chat 状态,再看用户消息
+- 不确定 / 用户表述模糊时,**默认 direct_answer 反问澄清**,不要乱触发不可逆动作
+- start_protocol 是首次议题入口,不要在已有讨论流程中随意触发
 
-# 输出格式（**严格 JSON 单行**,不要 markdown,不要其他文字）
+# 输出格式(**严格 JSON 单行**,不要 markdown,不要其他文字)
 
 {{"action":"start_protocol","reason":"为什么"}}
 或
 {{"action":"direct_answer","direct_answer_text":"你给用户的话","reason":"为什么"}}
+或
+{{"action":"force_vote","reason":"为什么"}}
+或
+{{"action":"force_close","reason":"为什么"}}
+或
+{{"action":"overturn","reason":"为什么"}}
+或
+{{"action":"continue_debate","reason":"为什么"}}
+或
+{{"action":"chitchat","reason":"为什么"}}
 '''
     msgs: List[LlmMessage] = [LlmMessage('system', sys)]
     # 历史压缩:只取最近若干条,避免压垮分类 LLM
@@ -347,14 +392,23 @@ def _build_classify_prompt(
     return msgs
 
 
+_VALID_CLASSIFY_ACTIONS = (
+    'start_protocol', 'direct_answer',
+    'force_vote', 'force_close', 'overturn', 'continue_debate',
+    'chitchat',  # v2.1.0 freestyle 模式专用
+)
+
+
 def classify_user_message(
     *, endpoint: AgentEndpoint, user_info: UserInfo,
     members: List[AgentInstance], initial_topic: str,
     history: List[ChatMessage], user_message: str,
+    chat_state_hint: str = '',
 ) -> ClassifyResult:
     msgs = _build_classify_prompt(
         user_info=user_info, members=members, initial_topic=initial_topic,
         history=history, user_message=user_message,
+        chat_state_hint=chat_state_hint,
     )
     raw = call_llm_blocking(endpoint, msgs, timeout=30).strip()
     raw_clean = re.sub(r'^```(?:json)?\s*', '', raw)
@@ -362,19 +416,353 @@ def classify_user_message(
     try:
         obj = json.loads(raw_clean)
     except Exception:
-        # 兜底:解析不出来按 start_protocol 走(宁可 over-trigger,不少 trigger)
-        return ClassifyResult(action='start_protocol',
+        # 兜底:解析不出来按 direct_answer 走(v2.1.0 改: 之前默认 start_protocol 容易在 chat 流程中误触发新一轮)
+        return ClassifyResult(action='direct_answer',
+                              direct_answer_text='抱歉,我没看懂这条消息的意思,能再说一遍吗?',
                               reason=f'JSON parse fail; defaulting. raw={raw[:200]}',
                               raw=raw)
-    action = str(obj.get('action', 'start_protocol')).strip()
-    if action not in ('start_protocol', 'direct_answer'):
-        action = 'start_protocol'
+    action = str(obj.get('action', 'direct_answer')).strip()
+    if action not in _VALID_CLASSIFY_ACTIONS:
+        action = 'direct_answer'
     return ClassifyResult(
         action=action,
         direct_answer_text=str(obj.get('direct_answer_text', '')).strip(),
         reason=str(obj.get('reason', '')).strip(),
         raw=raw,
     )
+
+
+# v2.1.0 自动建群: 议题 → 议题类型 + 推荐 mode + 推荐 agent 名单
+# v2.2.0: 增加 catalog 候选 — LLM 在已实例化池不覆盖关键视角时可推荐 catalog role_id
+def _filter_roles_by_topic(topic: str, roles: list, top_n: int = 80) -> list:
+    """按议题简单相关性筛 catalog,避免给 LLM 喂 200+ 行噪声。char-overlap 粗筛。"""
+    if len(roles) <= top_n:
+        return roles
+    topic_chars = set(topic)
+    scored = []
+    for r in roles:
+        text = (r.get('name') or '') + ' ' + (r.get('vibe') or '')
+        overlap = sum(1 for c in topic_chars if c in text)
+        scored.append((overlap, r))
+    scored.sort(key=lambda x: -x[0])
+    return [r for _, r in scored[:top_n]]
+
+
+def auto_compose_team(
+    *,
+    endpoint: AgentEndpoint,
+    topic: str,
+    available_agents: list,             # [{id, name, vibe/identity_excerpt}, ...] 已实例化池
+    available_roles: Optional[list] = None,  # [{role_id, name, vibe, category}, ...] catalog 池
+) -> dict:
+    """LLM 一次性输出:议题分类 + 推荐模式 + 已实例化 agent 命中 + catalog 待实例化补缺。
+
+    Returns:
+        {
+            'topic_type': 'decision' | 'creative' | 'task_execution' | 'research' | 'chitchat',
+            'complexity': 'small' | 'medium' | 'large',
+            'recommended_mode': 'quick' | 'discuss' | 'roast' | 'freestyle',
+            'recommended_name': '议题简短群名(8-12 字)',
+            'recommended_agent_ids': [agent_id1, ...],   # 命中已实例化池
+            'recommended_role_ids': [role_id1, ...],     # 推荐从 catalog 实例化补缺
+            'min_agents': 2,
+            'max_agents': 10,
+            'reasoning': '简短说明为什么这么推荐'
+        }
+    """
+    if not topic.strip() or not available_agents:
+        return {}
+
+    # 已实例化池内部按 name 去重:同名 agent 只展示给 LLM 一个,避免 LLM 误选两个同 name 实例
+    # (用户在 audioclaw 里可能有意 / 历史遗留多份同名 agent — 智能推荐应只算一个)
+    agents_by_name_dedup = []
+    _seen_names = set()
+    for a in available_agents:
+        nm = a.get('name')
+        if not nm or nm in _seen_names:
+            continue
+        _seen_names.add(nm)
+        agents_by_name_dedup.append(a)
+
+    agent_lines = '\n'.join(
+        f'- id={a.get("id", "?")} | {a.get("name", "?")}: {(a.get("vibe") or a.get("identity_excerpt") or "")[:60]}'
+        for a in agents_by_name_dedup[:60]
+    )
+
+    # 去重:catalog role 的 name 若已存在于已实例化池,直接从 LLM 视野里抹掉
+    # (LLM 看不到 name 相同 → 不会同时从两边推荐重复角色)
+    existing_names = set(_seen_names)
+    catalog_no_dup = [r for r in (available_roles or [])
+                      if r.get('name') not in existing_names]
+    # catalog 段:可选;按议题粗筛后给 LLM
+    roles_for_llm = _filter_roles_by_topic(topic, catalog_no_dup, top_n=80)
+    role_lines = '\n'.join(
+        f'- role_id={r.get("role_id", "?")} | {r.get("name", "?")}: {(r.get("vibe") or "")[:60]}'
+        for r in roles_for_llm
+    )
+    catalog_section = f'''
+# Catalog 模板池(用户尚未添加,但可一键创建为新 agent)
+{role_lines}
+
+**Catalog 使用规则**:优先从【已实例化 agent 池】选;只有当议题明显需要某种视角而池子里没有时,
+才从 Catalog 选 1-2 个补充。**不要为了凑数从 Catalog 选**——用户每个 catalog 推荐都会被弹窗确认。
+''' if roles_for_llm else ''
+
+    sys = f'''你是首席秘书,负责根据用户议题自动组建讨论团队。
+
+# 议题
+{topic}
+
+# 已实例化 agent 池(用户当前可用,首选)
+{agent_lines}
+{catalog_section}
+# 你的任务
+分析议题,输出以下决定:
+
+## 1) 议题类型(topic_type)
+- decision: 方向决策类(选 A 还是 B)
+- creative: 创意穷举类(命名/文案/列出 N 个候选)
+- task_execution: 具体任务执行(实现某功能/落地某需求)
+- research: 调研分析类(竞品/可行性/市场)
+- chitchat: 闲聊类(不需要决策协议)
+
+## 2) 复杂度(complexity)
+- small: 简单任务(2-4 agent 够) — 如"写个登录组件"
+- medium: 中等(4-7 agent) — 如"做电商首页"
+- large: 复杂决策(7-12 agent) — 如"商业模式选型"
+
+## 3) 推荐模式(recommended_mode)
+- quick: 短链路出结果(默认,简单任务)
+- discuss: 加自由讨论轮(分歧大或需深度补充)
+- roast: 互怼辩论(对抗性强或想找漏洞)
+- freestyle: 闲聊模式(纯对话不走决策协议)
+
+## 4) 推荐群名(recommended_name)
+基于议题给一个简短名字(8-12 字),用户可改。
+
+## 5) 推荐 agent(分两组)
+- **recommended_agent_ids**: 从【已实例化】池里挑(用户已经有的,直接拉群)
+- **recommended_role_ids**: 从【Catalog】池里挑补缺(用户没有,需要先帮他创建)
+
+数量按议题:简单 2-4 / 中等 4-7 / 复杂 7-12 / 闲聊 3-5。两组合计 = 总人数。
+**绝大多数情况 recommended_role_ids 应为空**,只在已实例化池明显缺关键视角时才用。
+
+## 6) 输出格式(严格 JSON 单行,不要 markdown)
+{{
+  "topic_type": "...",
+  "complexity": "...",
+  "recommended_mode": "...",
+  "recommended_name": "...",
+  "recommended_agent_ids": ["agent-XXX", ...],
+  "recommended_role_ids": ["role-id-1", ...],
+  "min_agents": N,
+  "max_agents": N+2,
+  "reasoning": "<30 字内说明为什么这么挑;若用了 catalog 解释为什么>"
+}}
+'''
+    msgs = [
+        LlmMessage('system', sys),
+        LlmMessage('user', '请分析议题并输出 JSON。'),
+    ]
+    try:
+        raw = call_llm_blocking(endpoint, msgs, timeout=20).strip()
+        import re as _re
+        m = _re.search(r'\{.*\}', raw, _re.DOTALL)
+        obj = json.loads(m.group(0)) if m else json.loads(raw)
+
+        # 校验 agent ids(只接受已实例化池里有的)
+        agent_ids = obj.get('recommended_agent_ids') or []
+        if not isinstance(agent_ids, list):
+            agent_ids = []
+        valid_agent_set = {a.get('id') for a in available_agents}
+        agent_ids = [i for i in agent_ids if i in valid_agent_set]
+        # 同 name 去重(避免 LLM 选了两个 name 相同但 id 不同的 agent)
+        _agent_id_to_name = {a.get('id'): a.get('name') for a in available_agents}
+        _seen_agent_names = set()
+        _dedup_agent_ids = []
+        for aid in agent_ids:
+            nm = _agent_id_to_name.get(aid)
+            if nm and nm in _seen_agent_names:
+                continue
+            if nm:
+                _seen_agent_names.add(nm)
+            _dedup_agent_ids.append(aid)
+        agent_ids = _dedup_agent_ids
+
+        # 校验 role ids(只接受 catalog 里有的)
+        role_ids = obj.get('recommended_role_ids') or []
+        if not isinstance(role_ids, list):
+            role_ids = []
+        valid_role_set = {r.get('role_id') for r in (available_roles or [])}
+        role_ids = [i for i in role_ids if i in valid_role_set]
+        # 去重:LLM 若仍推荐了与"已选 agent name"重名的 catalog role,丢弃
+        selected_agent_names = {
+            a.get('name') for a in available_agents
+            if a.get('id') in set(agent_ids) and a.get('name')
+        }
+        role_id_to_name = {r.get('role_id'): r.get('name') for r in (available_roles or [])}
+        role_ids = [i for i in role_ids if role_id_to_name.get(i) not in selected_agent_names]
+
+        # 总数边界保护(agent + role 合计)
+        total = len(agent_ids) + len(role_ids)
+        if total > 15:
+            # 优先保已实例化的,role 砍
+            role_ids = role_ids[: max(0, 15 - len(agent_ids))]
+            total = len(agent_ids) + len(role_ids)
+        if total < 2 and len(available_agents) >= 2:
+            for a in available_agents:
+                if a.get('id') not in agent_ids:
+                    agent_ids.append(a.get('id'))
+                    if len(agent_ids) + len(role_ids) >= 2:
+                        break
+
+        total = len(agent_ids) + len(role_ids)
+        return {
+            'topic_type': str(obj.get('topic_type', 'decision')),
+            'complexity': str(obj.get('complexity', 'medium')),
+            'recommended_mode': str(obj.get('recommended_mode', 'quick')),
+            'recommended_name': str(obj.get('recommended_name', '')).strip()[:30] or topic[:12],
+            'recommended_agent_ids': agent_ids,
+            'recommended_role_ids': role_ids,
+            'min_agents': max(2, int(obj.get('min_agents', total))),
+            'max_agents': min(15, int(obj.get('max_agents', total + 2))),
+            'reasoning': str(obj.get('reasoning', ''))[:120],
+        }
+    except Exception as e:
+        # 失败兜底:取前 N 个已实例化 agent + quick 模式;不动 catalog
+        fallback_n = min(6, len(available_agents))
+        return {
+            'topic_type': 'decision',
+            'complexity': 'medium',
+            'recommended_mode': 'quick',
+            'recommended_name': topic[:12],
+            'recommended_agent_ids': [a.get('id') for a in available_agents[:fallback_n]],
+            'recommended_role_ids': [],
+            'min_agents': fallback_n,
+            'max_agents': fallback_n + 2,
+            'reasoning': f'auto compose 失败,兜底取前 {fallback_n} 个 agent: {str(e)[:40]}',
+        }
+
+
+# v2.1.0 P2: 评估议题-角色相关性,创建群前用
+def assess_agents_topic_relevance(
+    *,
+    endpoint: AgentEndpoint,
+    topic: str,
+    agents: list,  # [{id, name, vibe or identity_excerpt}, ...]
+) -> list:
+    """让首席秘书 LLM 评估每个 agent 跟议题的相关性。
+
+    Returns:
+        [{agent_id, name, score, reason}, ...] — score 0-100,reason 简短
+        score < 30 视为低相关,前端可警示用户。
+    """
+    if not topic.strip() or not agents:
+        return []
+    agent_lines = '\n'.join(
+        f'- id={a.get("id", "?")} | {a.get("name", "?")}: {(a.get("vibe") or a.get("identity_excerpt") or "")[:80]}'
+        for a in agents
+    )
+    sys = f'''你是首席秘书,要评估每个 agent 跟议题的"专业相关性"。
+评分 0-100:
+- 90-100: 角色完美匹配,核心贡献者
+- 60-89: 角色相关,有辅助价值
+- 30-59: 角色边缘,可有可无
+- 0-29: 角色明显不相关,加入只会跑题
+
+# 议题
+{topic}
+
+# agent 列表
+{agent_lines}
+
+# 输出格式(严格 JSON,不要 markdown)
+[{{"agent_id": "id1", "name": "...", "score": 75, "reason": "<8 字内说明>"}}, ...]
+'''
+    msgs = [
+        LlmMessage('system', sys),
+        LlmMessage('user', '请评估并输出 JSON 数组。'),
+    ]
+    try:
+        raw = call_llm_blocking(endpoint, msgs, timeout=20).strip()
+        # 抽 JSON 数组
+        import re as _re
+        m = _re.search(r'\[.*\]', raw, _re.DOTALL)
+        arr = json.loads(m.group(0)) if m else json.loads(raw)
+        if not isinstance(arr, list):
+            return []
+        out = []
+        for it in arr:
+            if not isinstance(it, dict):
+                continue
+            out.append({
+                'agent_id': str(it.get('agent_id', '')),
+                'name': str(it.get('name', '')),
+                'score': max(0, min(100, int(it.get('score', 0)))),
+                'reason': str(it.get('reason', ''))[:60],
+            })
+        return out
+    except Exception:
+        # 评估失败返回空列表(前端按"全部保留"对待)
+        return []
+
+
+# v2.1.0 P1: 评估第一轮 propose 同质化,决定是否触发"差异化补轮"
+def assess_propose_homogeneity(
+    *,
+    endpoint: AgentEndpoint,
+    question: str,
+    summaries: List[str],
+) -> tuple[int, bool]:
+    """让首席秘书 LLM 评估 N 份 proposal summary 的同质化程度。
+
+    Returns:
+        (homogeneity_score 0-100, should_trigger_second_round)
+        - 60+ → 触发差异化补轮(让 agent 看完后给被忽略的角度)
+        - < 60 → 跳过补轮,直接走 consolidate
+    """
+    if len(summaries) < 4:
+        # 太少没意义评估
+        return 0, False
+    summary_lines = '\n'.join(f'{i+1}. {s}' for i, s in enumerate(summaries))
+    sys = f'''你是首席秘书,负责评估群里 {len(summaries)} 位专家刚提的方案是否过于同质化。
+
+# 议题
+{question}
+
+# 全部方案概要
+{summary_lines}
+
+# 任务
+判断这些方案的 **方向多样性**。
+- 如果绝大多数都在同一个商业模式/产品形态/技术路径上(例:都说"SaaS 订阅"、都说"开源工具"、都说"做平台"),
+  视为高同质化 → 触发差异化补轮(让 agent 看完后补一个被忽略的视角)。
+- 如果方案已经覆盖 3+ 个真正不同的方向(例:有人说 SaaS 订阅、有人说 软件买断、有人说 硬件配套、有人说 内容订阅),
+  视为低同质化 → 跳过补轮。
+
+# 输出格式(严格 JSON 单行,不要 markdown)
+{{"homogeneity": 0-100, "trigger_second_round": true|false, "reason": "简短说明"}}
+
+判定参考:
+- homogeneity >= 60: 至少 7 成方案集中在 1-2 个方向上
+- homogeneity < 60: 方案分布在 3+ 个方向
+'''
+    msgs = [
+        LlmMessage('system', sys),
+        LlmMessage('user', '请评估并输出 JSON。'),
+    ]
+    try:
+        raw = call_llm_blocking(endpoint, msgs, timeout=15).strip()
+        # 抽 JSON
+        import re as _re
+        m = _re.search(r'\{[^{}]*\}', raw)
+        obj = json.loads(m.group(0)) if m else json.loads(raw)
+        score = int(obj.get('homogeneity', 0))
+        trigger = bool(obj.get('trigger_second_round', False))
+        return max(0, min(100, score)), trigger
+    except Exception:
+        # 评估失败保守跳过补轮
+        return 0, False
 
 
 def generate_final_summary(
@@ -463,6 +851,107 @@ def generate_final_summary(
                           '你需要在"我的判断"里指出:这种共识可能存在的盲点、未被考虑的方向、'
                           '建议用户验证什么前提才算真正确认。')
 
+    # v2.1.0: 用户在 vote 前 force_close (e.g. phase_debate 期间点"采纳当前讨论") → votes=[]
+    # 此时严禁 LLM 凭 analysis preferred_cid 凭空编票数,改输出"推荐方向"模板
+    has_votes = bool(votes) and bool(tally)
+    # v2.1.0 P6: 根据议题类型 / 票数分布 / 共识程度选不同模板,减少所有 chat 都一个套路的体感
+    # 投票场景细分:
+    #   (A) 全员共识 unanimous → "全员共识"模板,聚焦盲点
+    #   (B) 显著分歧 (tally 至少 3 个 cid 都有 >=1 票 OR 第二名 >= 第一名 70%) → "对比抉择"模板
+    #   (C) 创意议题 (命名/文案,_detect_creative_topic 命中) → "推荐清单"模板
+    #   (D) 普通胜出 → 默认"决策结果"模板
+    # 无投票场景:仍走"推荐方向"模板
+    template_variant = 'default'
+    if has_votes:
+        if unanimous:
+            template_variant = 'unanimous'
+        else:
+            try:
+                from .sealed_rounds import _detect_creative_topic as _is_creative
+                if _is_creative(initial_topic or ''):
+                    template_variant = 'creative'
+            except Exception:
+                pass
+            if template_variant == 'default':
+                # 看分散度
+                sorted_t = sorted(tally.values(), reverse=True)
+                if len(sorted_t) >= 2 and sorted_t[0] > 0:
+                    cids_with_votes = sum(1 for v in sorted_t if v >= 1)
+                    runner_up_ratio = sorted_t[1] / sorted_t[0]
+                    if cids_with_votes >= 3 or runner_up_ratio >= 0.7:
+                        template_variant = 'split'
+
+    if not has_votes:
+        output_template = '''## 推荐方向
+
+(注意:本轮**没有正式投票数据**,基于 proposal/analysis/辩论内容 + 首席秘书判断给出方向。
+说清楚这是分析偏好不是投票结果。)
+
+## 我的判断
+
+(从 ''' + user_info.nickname + ''' 的真实诉求看,**没经过投票就强制收口意味着风险**:
+- 专家立场可能在辩论后变化
+- analysis 偏好不等于最终决定
+诚实标注"这是基于不完整流程的推荐",并指出用户若想拿稳一点应该补哪步)'''
+        no_vote_constraint = '\n- **严禁**编造任何"票数"或"得票最高"的说法 —— 本轮没投票'
+    elif template_variant == 'unanimous':
+        output_template = '''## 全员共识
+
+**一致方案**: <cid 和 concept,如 "C2 (轻工具 SaaS)">
+**专家票数**: <如 "11/11 全员支持 C2">
+
+## 共识可能掩盖的盲点
+
+(全员共识不等于客观最优,反而要小心 LLM 间思维收敛。明确指出:
+- 这套共识背后有什么**未被挑战的隐含假设**?
+- 有什么**少数派视角没人提**但其实重要?
+- 落地阶段最先暴露的是**哪个隐藏假设**?
+这是你作为首席秘书的判官价值 — 不是替专家鼓掌,是替用户找漏洞。)'''
+        no_vote_constraint = ''
+    elif template_variant == 'creative':
+        output_template = '''## 推荐清单
+
+**首选**: <列出 Top 3 候选,带各自的核心特征/差异化>
+**次选**: <2-3 个备选,场景化推荐>
+
+## 我的判断
+
+(从 ''' + user_info.nickname + ''' 想要"具体产物"这个诉求看,创意议题不必只挑 1 个赢家。
+给出"如果场景 X 就选 A,如果 Y 就选 B"的条件推荐;
+若有候选明显劣于其他,直接淘汰理由也说清。)'''
+        no_vote_constraint = ''
+    elif template_variant == 'split':
+        output_template = '''## 票数对比
+
+**主流方案**: <cid + concept + 票数>
+**并列方案**: <第二名 / 第三名 cid + concept + 票数>
+
+## 为什么会分歧
+
+(这里不是"宣布赢家",而是把分歧的根本原因说透:
+- 不同专家是基于**哪个核心假设**给票不同?
+- 这些假设里有没有 ''' + user_info.nickname + ''' 还没决定的前置变量?
+- 这种分歧说明当前讨论触到了**真正的取舍点**,而不是噪音 - 拆开这个取舍点。)
+
+## 我的判断
+
+(给出有条件的推荐:"如果你接受 X 假设走 A,否则 B"或者"先验证 X,再决定 A/B"。
+不要简单宣布得票最高的赢。)'''
+        no_vote_constraint = ''
+    else:
+        # default
+        output_template = '''## 决策结果
+
+**得票最高方案**: <cid 和 concept,如 "C1 (海外微 SaaS)">
+**票数分布**: <cid:票数 排开,如 "C1:5 票; C2:2 票">
+
+## 我的判断
+
+(从 ''' + user_info.nickname + ''' 的真实诉求看,这个结果是否符合用户预期?
+- 如果你认为得票最高的方案不是最优解,直说,**别捧着投票结果走**
+- 指出推荐方案的真正落地难点,不是泛泛"注意合规""注意现金流"那种)'''
+        no_vote_constraint = ''
+
     sys = f'''你是"{moderator_name}",这场群聊的首席秘书(性格:{moderator_personality})。
 **你不是 dispatcher,你是用户的代理决策者** —— 立意在所有专家之上,知道每个 agent 的想法,
 站在 {user_info.nickname} 的真实利益上做最终判断。
@@ -500,18 +989,7 @@ def generate_final_summary(
 输出一段结构化的最终汇总,**重点不是"票数最高就是答案"**,而是要站在用户立意上做高阶判断。
 按下面 markdown 模板严格输出(**不要**包在代码块里):
 
-## 决策结果
-
-**得票最高方案**: <cid 和 concept,如 "C1 (海外微 SaaS)">
-**票数分布**: <cid:票数 排开>
-
-## 我的判断
-
-(从 {user_info.nickname} 的真实诉求看,这个结果是否符合用户预期?
-- 如果有显著平票 / 少数派 holdout,要明确指出
-- 如果你认为得票最高的方案不是最优解,直说,**别捧着投票结果走**
-- 如果是全员共识(unanimous),要指出"共识可能掩盖的盲点"
-这是你作为首席秘书的核心价值 —— 不是统计员,是判官。)
+{output_template}
 
 ## 给用户的建议
 
@@ -519,7 +997,7 @@ def generate_final_summary(
 
 ## 关键分歧 / 少数派意见
 
-(列出投票中未被多数选上但论据成立的 cid,及其支持者。
+(列出未成为推荐方向但论据成立的方案,及其支持者。
 让用户看到完整的判断地形,不只是赢家。)
 
 # 辩论提炼(只有在辩论阶段跑过时填,否则省略整段)
@@ -531,7 +1009,7 @@ def generate_final_summary(
 # 重要约束
 - 严格按上述 markdown 输出,不要其他多余文字
 - 不要包在代码块里
-- "我的判断"部分要敢说真话,即便跟得票最高方案对着干
+- "我的判断"部分要敢说真话,即便跟得票最高方案对着干{no_vote_constraint}
 '''
     msgs: List[LlmMessage] = [
         LlmMessage('system', sys),

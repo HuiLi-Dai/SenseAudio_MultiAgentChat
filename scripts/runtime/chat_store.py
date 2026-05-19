@@ -39,6 +39,11 @@ class ChatMember:
     # 创建群聊时按 discussion_roles.assign_discussion_roles() 随机分配。
     # 首席秘书永远是 None（首席秘书不参与对抗角色）。
     discussion_role: Optional[str] = None
+    # v2.1.0 R2: 加入时刻(unix 时间戳)。建群时初始成员 = 0(用 chat created_at 兜底);
+    # 中途 invite 进来的 agent 用 time.time();首席秘书永远 = 0。
+    # 作用:让 review/analysis/debate 阶段不只放行参与过 propose 的 agent,
+    # 也放行"在当前轮 propose 之后"加入的 agent,并给他们专用 prompt(承认中途加入身份)。
+    joined_at: float = 0.0
 
 
 @dataclass
@@ -58,6 +63,10 @@ class ChatMeta:
                                      #   'discuss' — 研讨:加一轮和谐讨论,允许合并方案优势
                                      #   'roast'   — 互怼:辩论赛,激烈挑刺,直到对方服输
                                      # 创建会话时选定,运行中不可改
+    # v2.1.0: 顶层模式 — 协议讨论 vs 自由讨论(纯对话不走 5 阶段流水线)
+    discussion_kind: str = 'protocol'  # 'protocol' / 'freestyle'
+    freestyle_style: str = ''   # freestyle 模式下的群风格(严肃/轻松/诙谐/疗愈/头脑风暴/杠精/学术/自定义)
+    freestyle_fallback_mode: str = 'quick'  # freestyle 模式遇到任务时降级走哪个协议风格
 
 
 @dataclass
@@ -94,6 +103,7 @@ def _member_from_dict(d: dict) -> ChatMember:
         avatar_filename=d.get('avatar_filename'),
         model_override=d.get('model_override') or None,
         discussion_role=d.get('discussion_role') or None,
+        joined_at=float(d.get('joined_at') or 0.0),  # v2.1.0 R2: 老 chat 没此字段回退 0.0
     )
 
 
@@ -125,6 +135,10 @@ def list_chats() -> List[ChatMeta]:
             final_summary=d.get('final_summary', ''),
             paused=bool(d.get('paused', False)),
             discussion_mode=_normalize_discussion_mode(d),
+            # v2.1.0 自由讨论
+            discussion_kind=(d.get('discussion_kind') or 'protocol'),
+            freestyle_style=(d.get('freestyle_style') or ''),
+            freestyle_fallback_mode=(d.get('freestyle_fallback_mode') or 'quick'),
         ))
     return sorted(out, key=lambda c: -c.updated_at)
 
@@ -157,7 +171,10 @@ def _normalize_discussion_mode(d: dict) -> str:
 
 
 def create_chat(name: str, members: List[ChatMember], initial_topic: str = '',
-                 discussion_mode: str = 'quick') -> ChatMeta:
+                 discussion_mode: str = 'quick',
+                 discussion_kind: str = 'protocol',
+                 freestyle_style: str = '',
+                 freestyle_fallback_mode: str = 'quick') -> ChatMeta:
     with _lock:
         chat_id = uuid.uuid4().hex[:12]
         meta = ChatMeta(
@@ -169,6 +186,9 @@ def create_chat(name: str, members: List[ChatMember], initial_topic: str = '',
             status='active',
             initial_topic=initial_topic,
             discussion_mode=(discussion_mode if discussion_mode in _VALID_DISCUSSION_MODES else 'quick'),
+            discussion_kind=('freestyle' if discussion_kind == 'freestyle' else 'protocol'),
+            freestyle_style=freestyle_style or '',
+            freestyle_fallback_mode=(freestyle_fallback_mode if freestyle_fallback_mode in _VALID_DISCUSSION_MODES else 'quick'),
         )
         _chat_dir(chat_id).mkdir(parents=True, exist_ok=True)
         (_chat_dir(chat_id) / 'meta.json').write_text(

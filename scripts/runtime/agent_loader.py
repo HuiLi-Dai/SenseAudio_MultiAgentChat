@@ -155,14 +155,26 @@ def list_agent_instances() -> List[AgentInstance]:
         meta = _parse_identity_md(identity_text)
         avatar_path = _find_avatar_in_dir(agent_dir, meta.get('avatar'))
 
+        # main agent 且 IDENTITY.md 是空模板(name/vibe/creature 都解析不出) → fallback 到 AudioClaw 客户端的默认显示
+        # (audioclaw 客户端"AudioClaw / 随时随地，帮您高效干活"是写在 app i18n 里, ~/.audioclaws/ 配置文件里没有)
+        is_empty_template = (agent_id == 'main' and not meta.get('name') and not meta.get('vibe') and not meta.get('creature'))
+        if is_empty_template:
+            display_name = 'AudioClaw'
+            display_vibe = '随时随地，帮您高效干活'
+            display_identity_md = '- **Name:** AudioClaw\n- **Vibe:** 随时随地，帮您高效干活\n'
+        else:
+            display_name = meta.get('name') or agent_id
+            display_vibe = meta.get('vibe', '')
+            display_identity_md = identity_text
+
         results.append(AgentInstance(
             id=agent_id,
-            name=meta.get('name') or agent_id,
-            vibe=meta.get('vibe', ''),
+            name=display_name,
+            vibe=display_vibe,
             category=meta.get('category', ''),
             avatar_filename=Path(avatar_path).name if avatar_path else None,
             avatar_path=avatar_path,
-            identity_md=identity_text,
+            identity_md=display_identity_md,
             soul_md=soul_text,
             workspace_dir=_find_workspace_for_agent(agent_id),
         ))

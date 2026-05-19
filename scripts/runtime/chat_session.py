@@ -27,6 +27,7 @@ from .moderator import (
     MODERATOR_ID, get_moderator_name,
     build_agent_chat_system_prompt,
     classify_user_message, generate_final_summary,
+    assess_propose_homogeneity,  # v2.1.0 P1
 )
 from .repetition import RepetitionDetector
 from .sealed_rounds import (
@@ -36,6 +37,7 @@ from .sealed_rounds import (
     run_consolidate_round, consolidation_fallback,
     run_merge_review_round, run_consolidate_v2_round,
     run_debate_dynamic, run_stance_announcement_round,
+    run_second_propose_round,  # v2.1.0 P1
     tally_votes,
 )
 from .user_info import UserInfo, get_user_info
@@ -47,6 +49,33 @@ EXECUTE_MAX_FAILURES_PER_AGENT = 2
 OVERTURN_LOCKOUT_S = 30.0  # 推翻后 30s 内拒绝 force_close,让新一轮 propose 起跑
 
 
+def _is_creative_topic(question: str) -> bool:
+    """v2.1.0 R3: 关键词检测议题是否为创意穷举类。
+    委托给 sealed_rounds 的同名实现(它有 30+ 关键词的成熟列表)。"""
+    try:
+        from .sealed_rounds import _detect_creative_topic
+        return _detect_creative_topic(question or '')
+    except Exception:
+        return False
+
+
+def _has_creative_outputs(proposals: List[Proposal], question: str = '') -> bool:
+    """v2.1.0 Bug[24]: 议题是创意穷举类(命名/文案/代码/候选清单),不能因 consolidate
+    后只剩 1 个共识方向就跳过分析/讨论/投票 → 那样会把每 agent 列的具体候选揉压。
+
+    v2.1.0 R3 修复: 之前只看 "agent 有没有填 output 字段" 误判 — 决策类议题里
+    agent 也可能填 output(架构/策略库列表 etc)。改成双重判定:
+        (议题关键词命中) AND (有人填了 output)
+    两个条件都满足才算创意议题,避免决策议题被误走"继续走全流程"路径。
+    """
+    if not _is_creative_topic(question):
+        return False
+    return any(
+        (p.output or '').strip() for p in proposals
+        if not p.error and (p.summary or '').strip() and p.summary != '(未给出)'
+    )
+
+
 def _proposal_from_dict(d: dict) -> Proposal:
     return Proposal(
         agent_id=d.get('agent_id', ''), agent_name=d.get('agent_name', ''),
@@ -55,6 +84,7 @@ def _proposal_from_dict(d: dict) -> Proposal:
         key_choices=d.get('key_choices', ''),
         rationale=d.get('rationale', ''),
         raw_text=d.get('raw_text', ''),
+        output=d.get('output', ''),  # v2.1.0 Bug[23]: 老 history 没此字段时回退空串
         error=d.get('error'),
     )
 
@@ -74,6 +104,37 @@ def _analysis_from_dict(d: dict) -> CrossAnalysis:
     )
 
 
+def _stance_to_votes(stance_utterances, consolidated) -> List[Vote]:
+    """v2.1.0 方案 B: 把参与辩论者的 stance(末尾 [支持 C#])转成 Vote,作为预计算票传给 phase_vote。
+
+    每条 stance 已经表达了"经过讨论后我支持哪个 cid + 理由(被谁说服/为何维持)"——
+    这本质上就是投票,不需要再让他们独立投一次。
+    """
+    cid_to_concept = {c.cid: c.concept for c in consolidated}
+    votes: List[Vote] = []
+    for u in stance_utterances:
+        if getattr(u, 'error', None):
+            continue
+        cid = getattr(u, 'supports_cid', None)
+        if not cid or cid not in cid_to_concept:
+            continue
+        text = (u.text or '').strip()
+        votes.append(Vote(
+            agent_id=u.agent_id,
+            agent_name=u.agent_name,
+            role=getattr(u, 'role', None),
+            voted_for_cid=cid,
+            voted_for_label=cid_to_concept.get(cid, ''),
+            reason=text[:120],  # stance 文字本身就是带理由的表态
+            changed_from_analysis=False,
+            change_basis='',
+            raw_text=text,
+            error=None,
+            origin='stance',
+        ))
+    return votes
+
+
 def _vote_from_dict(d: dict) -> Vote:
     return Vote(
         agent_id=d.get('agent_id', ''), agent_name=d.get('agent_name', ''),
@@ -85,6 +146,7 @@ def _vote_from_dict(d: dict) -> Vote:
         change_basis=d.get('change_basis', ''),
         raw_text=d.get('raw_text', ''),
         error=d.get('error'),
+        origin=d.get('origin', 'silent'),  # v2.1.0
     )
 
 
@@ -296,6 +358,12 @@ class ChatSessionRunner:
             f'{"".join(hints)}'
         )
 
+        # v2.1.0 中断恢复 — 如果上一条系统通知是后台错误(LLM/网络/限流挂了),
+        # 且用户回复包含"继续/重试/再试"等关键词,绕过 classify 直接按 history 续跑。
+        # 避免 classify 把"继续"误判成 continue_debate 然后撞上空 pending_continue_payload。
+        if self._try_resume_after_error(text):
+            return msg
+
         # v1.6.1 自由讨论达到 20 条上限后,首席秘书问用户"继续/投票" — 优先处理这个分支
         pending = getattr(self, '_pending_continue_payload', None)
         if pending is not None:
@@ -330,6 +398,121 @@ class ChatSessionRunner:
         else:
             self._task_queue.put(('classify', {'question': text}))
         return msg
+
+    # v2.1.0 中断恢复
+    _RESUME_KEYWORDS = ('继续', '重试', '再试', '再来一次', '接着', '接续', 'retry', 'resume')
+    _ERROR_MARKERS = ('后台错误', 'urlopen', 'Errno 51', 'Errno 50', 'Errno 60', 'Errno 65',
+                      'unauthorized', '401', '402', '429', '500', '502', '503', '504',
+                      'timeout', 'TimeoutError', 'ConnectionError',
+                      '积分不足', '余额不足', '配额', 'quota', 'rate limit')
+
+    def _last_system_error_in_history(self) -> Optional[str]:
+        """v2.1.1 重设计: 不再依赖"最末消息 kind/role"判断,改用 chat 整体状态:
+        - chat 已收口(有 final_summary) → return None,不该 resume
+        - 否则在最近 50 条里倒序找 system_notice 错误标记
+        - 直到撞到 final_summary / vote_panel (表示流程已推进过了)就停
+
+        这样设计:即使用户多次发"继续"被 LLM 中间直答几次,只要 chat 状态实际仍在
+        错误暂停中(没收口、没出 vote_panel),后续"继续"仍能正确触发 resume。
+        """
+        meta = get_chat(self.chat_id)
+        # 已 final → 不该 resume(可能用户发"继续"想推翻或追问,应走 classify 路径)
+        if meta and getattr(meta, 'final_summary', ''):
+            return None
+        msgs = list_messages(self.chat_id)
+        look = msgs[-50:]
+        # 跳过末尾最新的 user message(就是触发本次 resume 检测的那条本身)
+        if look and look[-1].sender_id == 'user' and look[-1].kind == 'message':
+            look = look[:-1]
+        for m in reversed(look):
+            # 撞到流程"已推进到 vote/final"的 panel → 说明已不在错误暂停状态
+            if m.kind in ('vote_panel', 'final_summary'):
+                return None
+            if m.kind != 'system_notice':
+                continue
+            txt = m.text or ''
+            if any(mark in txt for mark in self._ERROR_MARKERS):
+                return txt
+        return None
+
+    def _try_resume_after_error(self, user_text: str) -> bool:
+        """中断恢复:user 说"继续/重试"且上一条系统通知是后台错误 → 直接按 history 续跑。
+        返回 True 表示已处理,跳过 classify。"""
+        if not user_text:
+            return False
+        stripped = user_text.strip()
+        # 长消息(>30 字)大概率是真新指令,不走 resume
+        if len(stripped) > 30:
+            return False
+        if not any(kw in stripped for kw in self._RESUME_KEYWORDS):
+            return False
+        err_text = self._last_system_error_in_history()
+        if not err_text:
+            return False
+
+        # 上次确实因错误中断 + 用户要继续 → 看 history 决定续跑哪个阶段
+        meta = get_chat(self.chat_id)
+        if not meta:
+            return False
+        msgs = list_messages(self.chat_id)
+
+        # 判定流水线最近进展(看最后一次 panel 类型;同时检查 proposal_panel 里的方案是否全 error)
+        last_panel_kind = None
+        last_proposal_panel_msg = None
+        for m in reversed(msgs):
+            if m.kind in ('proposal_panel', 'consolidated_panel', 'merge_review_panel',
+                          'analysis_panel', 'vote_panel'):
+                last_panel_kind = m.kind
+                if m.kind == 'proposal_panel':
+                    last_proposal_panel_msg = m
+                break
+
+        # 检查最新 proposal_panel 里是否全 error(LLM 调用全失败的典型断点)
+        proposals_all_failed = False
+        if last_proposal_panel_msg and last_proposal_panel_msg.extra:
+            props = last_proposal_panel_msg.extra.get('proposals') or []
+            if props:
+                valid = [p for p in props if not p.get('error') and (p.get('summary') or '') not in ('', '(未给出)')]
+                proposals_all_failed = (len(valid) == 0)
+
+        question = meta.initial_topic or '用户请求继续上次中断的讨论'
+
+        # 决策:
+        # a) 没有任何 panel / proposal 全失败 → 重新跑 phase_proposal
+        # b) 有 vote_panel → 续 phase_summary (final_summary 失败这种 chat [1] 场景)
+        # c) 有 analysis_panel → 复用 request_vote 路径(它会走 phase_vote 或 phase_stance_then_vote)
+        # d) 有 proposal/consolidated/review panel → 复用 request_vote 路径(它会补 analysis)
+        if last_panel_kind is None or proposals_all_failed:
+            self._publish_system_notice(
+                f'检测到上次{("初始方案阶段全部失败" if proposals_all_failed else "中断在最早阶段")},'
+                f'按"继续"指令重新启动方案阶段...'
+            )
+            self._task_queue.put(('phase_proposal', {'question': question}))
+            return True
+
+        if last_panel_kind == 'vote_panel':
+            # 已经投完票,只缺 final_summary → 复用 force_close 路径
+            self._publish_system_notice('检测到上次中断在最终汇总阶段,按"继续"重新生成最终判断...')
+            # 直接复用 _collect_latest_pipeline_data + push phase_summary
+            proposals, analyses, votes, tally = self._collect_latest_pipeline_data()
+            consolidated_panel = next((m for m in reversed(msgs)
+                                       if m.kind == 'consolidated_panel' and m.extra), None)
+            consolidated_list = (consolidated_panel.extra.get('consolidated') or []) if consolidated_panel else []
+            self._task_queue.put(('phase_summary', {
+                'question': question,
+                'proposals': proposals,
+                'consolidated': consolidated_list,
+                'analyses': analyses,
+                'votes': votes,
+                'tally': tally,
+                'unanimous': False,
+            }))
+            return True
+
+        # 中段断点 → 借 request_vote 的 history-aware 续跑(它已经覆盖了多个分支)
+        self._publish_system_notice('检测到上次流程中断,按"继续"按 history 续跑后续阶段...')
+        self.request_vote()
+        return True
 
     def _detect_direct_relay_target(self, text: str, meta: Optional[ChatMeta]) -> Optional[str]:
         """如果用户消息显式 @ 了某一个**单个非首席秘书专家**,返回那个 agent_id;否则 None。
@@ -384,12 +567,71 @@ class ChatSessionRunner:
     def request_vote(self) -> None:
         """用户主动按"开始投票"按钮。
 
-        v1.3：投票内化在协议阶段 3,这个按钮的语义变成"立刻强制开启一轮新协议
-        (跳过分类直接进抛方案)"。如果议题已经走完了流水线,这等于让大家再投一次。
+        v2.1.0 修正: 不再粗暴 push phase_proposal 重头来。看 chat 现状路由:
+          - 有 analyses(已分析完) → 直接 phase_vote
+          - 有 debate_utterance + analyses(讨论模式中) → phase_stance_then_vote(先表态再投)
+          - 有 proposals 无 analyses → phase_analysis(走完分析自然进投票)
+          - 都没有 → phase_proposal(初始议题)
+
+        v2.1.0 B1: 进入此路径表示用户已主动收口当前讨论, 清掉 _pending_continue_payload
+        防止下一条用户消息又被错误消费走 phase_stance_then_vote。
         """
+        self._pending_continue_payload = None
         meta = get_chat(self.chat_id)
-        question = meta.initial_topic if meta else '用户请求重新发起一轮决策协议'
-        self._task_queue.put(('phase_proposal', {'question': question}))
+        if not meta:
+            return
+        # v2.1.0: freestyle 模式下,如果没在跑协议(无 proposal/analysis/debate panel),
+        # 拒绝触发 phase_proposal — 否则会破坏自由讨论体验,强行启动决策流程
+        msgs = list_messages(self.chat_id)
+        has_any_panel = any(
+            m.kind in ('proposal_panel', 'consolidated_panel', 'analysis_panel', 'debate_utterance')
+            for m in msgs
+        )
+        if meta.discussion_kind == 'freestyle' and not has_any_panel:
+            self._publish_system_notice(
+                '⚠️ 当前是自由讨论模式,还没在跑任务。"开始投票"对闲聊没意义。'
+                '如果你有具体任务想让群里专家决策,直接说出来,系统会自动切到协议模式跑流程。'
+            )
+            return
+        question = meta.initial_topic or '用户请求开始投票'
+        proposals, analyses, votes, tally = self._collect_latest_pipeline_data()
+        # 还要看是否在 debate 阶段(有 debate_utterance)
+        has_debate = any(m.kind == 'debate_utterance' for m in msgs)
+        consolidated_panel = next((m for m in reversed(msgs) if m.kind == 'consolidated_panel' and m.extra), None)
+        consolidated_list = (consolidated_panel.extra.get('consolidated') or []) if consolidated_panel else []
+
+        if analyses and consolidated_list:
+            if has_debate:
+                # 互怼/研讨已开始 → 先 stance 再 vote
+                self._task_queue.put(('phase_stance_then_vote', {
+                    'question': question,
+                    'proposals': proposals,
+                    'consolidated': consolidated_list,
+                    'analyses': analyses,
+                    'debate_utterances': [],  # stance_announcement 内部会再 collect
+                }))
+                self._publish_system_notice('收到"开始投票" — 让专家最终表态后进入投票...')
+            else:
+                # analysis 完了但还没辩论 → 直接 vote
+                self._task_queue.put(('phase_vote', {
+                    'question': question,
+                    'proposals': proposals,
+                    'consolidated': consolidated_list,
+                    'analyses': analyses,
+                    'debate_utterances': [],
+                }))
+                self._publish_system_notice('收到"开始投票" — 直接进入投票阶段...')
+        elif proposals and consolidated_list:
+            # 有方案没分析 → 走 analysis,后续自然进 vote
+            self._task_queue.put(('phase_analysis', {
+                'question': question,
+                'proposals': proposals,
+                'consolidated': consolidated_list,
+            }))
+            self._publish_system_notice('收到"开始投票" — 但还缺交叉分析,先补分析再投票...')
+        else:
+            # 完全没数据,只能重头开
+            self._task_queue.put(('phase_proposal', {'question': question}))
 
     def request_force_close(self) -> None:
         """用户主动按"采纳当前讨论"按钮,要求立即出最终汇总。
@@ -397,9 +639,22 @@ class ChatSessionRunner:
         v1.3：直接基于群里已有的 proposal/analysis/vote 历史走 phase_summary。
         如果历史里没有完整的流水线产物,phase_summary 会用空数据生成一个简短汇总。
         v1.6.0: 推翻后 OVERTURN_LOCKOUT_S 内拒绝执行,避免新一轮 propose 还没起跑就被旧 pipeline 收掉。
+        v2.1.0 B1: 同 request_vote, 清 _pending_continue_payload。
         """
+        self._pending_continue_payload = None
         meta = get_chat(self.chat_id)
         if not meta:
+            return
+        # v2.1.0: freestyle + 无任务面板 → 拒绝(同 request_vote)
+        msgs_pre = list_messages(self.chat_id)
+        if meta.discussion_kind == 'freestyle' and not any(
+            m.kind in ('proposal_panel', 'consolidated_panel', 'analysis_panel', 'debate_utterance')
+            for m in msgs_pre
+        ):
+            self._publish_system_notice(
+                '⚠️ 自由讨论模式下当前没在跑任务,"采纳当前讨论"对闲聊没意义。'
+                '如果有任务诉求,直接说出来即可。'
+            )
             return
         if self._overturn_at and time.time() - self._overturn_at < OVERTURN_LOCKOUT_S:
             remain = int(OVERTURN_LOCKOUT_S - (time.time() - self._overturn_at))
@@ -423,7 +678,21 @@ class ChatSessionRunner:
 
     def request_overturn(self) -> None:
         """用户推翻投票结果 — 重启一轮决策协议,要求新方向。"""
+        # v2.1.0 B1: 推翻 = 抛弃旧流程数据,旧的 _pending_continue_payload 一并失效
+        self._pending_continue_payload = None
         meta = get_chat(self.chat_id)
+        # v2.1.0: 没 final 也不在跑协议时拒绝(尤其 freestyle 状态);否则会无意义触发 phase_proposal
+        if meta and not meta.final_summary:
+            msgs_pre = list_messages(self.chat_id)
+            has_any_panel = any(
+                m.kind in ('proposal_panel', 'consolidated_panel', 'analysis_panel', 'debate_utterance')
+                for m in msgs_pre
+            )
+            if not has_any_panel:
+                self._publish_system_notice(
+                    '⚠️ 当前没有 final 结论或正在跑的讨论可供"推翻"。如果想发起新议题,直接说出来即可。'
+                )
+                return
         if meta and meta.final_summary:
             add_overturned_proposal(self.chat_id, {
                 'recommended_plan': meta.final_summary,
@@ -435,6 +704,23 @@ class ChatSessionRunner:
         self._overturn_at = time.time()  # v1.6.0: 锁定窗口起点,见 OVERTURN_LOCKOUT_S
         question = (meta.initial_topic if meta else '') + '\n\n（用户推翻了上一轮方案,请所有专家提出方向上明显不同于已推翻方案的新方案）'
         self._task_queue.put(('phase_proposal', {'question': question}))
+
+    def _collect_late_join_ids(self, meta) -> set:
+        """v2.1.0 R2: 找出"上一次 proposal_panel 之后才加入"的成员 agent_id 集合。
+        review/analysis/debate/vote 用此集合放行中途加入者 + 给他们专用 prompt。
+        """
+        msgs = list_messages(self.chat_id)
+        last_propose_ts = 0.0
+        for m in reversed(msgs):
+            if m.kind == 'proposal_panel':
+                last_propose_ts = m.timestamp
+                break
+        if last_propose_ts == 0:
+            return set()
+        return {
+            mem.agent_id for mem in (meta.members or [])
+            if not mem.is_moderator and (mem.joined_at or 0) > last_propose_ts
+        }
 
     def _collect_latest_pipeline_data(self):
         """从 chat history 倒序找最近一次完整流水线的 proposal/analysis/vote/tally。
@@ -462,12 +748,15 @@ class ChatSessionRunner:
         meta = get_chat(self.chat_id)
         if not meta:
             return
+        # v2.1.0: filter 前先拿 display name, 否则 system_notice 只能拼裸 agent_id
+        kicked_member = next((m for m in meta.members if m.agent_id == agent_id), None)
+        display_name = kicked_member.name if kicked_member else agent_id
         meta.members = [m for m in meta.members if m.agent_id != agent_id]
         update_chat(meta)
         notice = ChatMessage(
             id='', chat_id=self.chat_id, role='system',
             sender_id='system', sender_name='系统',
-            text=f'已将 agent {agent_id} 移出群聊',
+            text=f'已将 {display_name} 移出群聊',
             kind='system_notice',
         )
         notice = append_message(self.chat_id, notice)
@@ -479,13 +768,17 @@ class ChatSessionRunner:
             return False
         if any(m.agent_id == agent_id for m in meta.members):
             return False
-        agent = next((a for a in self._all_agents if a.id == agent_id), None)
+        # v2.1.0: 实时 list 而非用启动时 cache (self._all_agents) — 用户在 audioclaw
+        # 客户端改了 IDENTITY.md 后, daemon 缓存里仍是旧名字, 邀请显示会用旧名
+        current_agents = list_agent_instances()
+        agent = next((a for a in current_agents if a.id == agent_id), None)
         if agent is None:
             return False
         meta.members.append(ChatMember(
             agent_id=agent.id, name=agent.name,
             avatar_filename=agent.avatar_filename,
             model_override=model_override or None,
+            joined_at=time.time(),  # v2.1.0 R2: 记录加入时刻,用于区分初始成员/中途加入
         ))
         update_chat(meta)
         notice = ChatMessage(
@@ -556,6 +849,7 @@ class ChatSessionRunner:
                 'phase_vote': self._handle_phase_vote,
                 'phase_summary': self._handle_phase_summary,
                 'relay': self._handle_relay,
+                'freestyle_chitchat': self._handle_freestyle_chitchat,  # v2.1.0
             }.get(action)
 
             if handler is None:
@@ -678,6 +972,7 @@ class ChatSessionRunner:
         endpoint = self._moderator_endpoint()
         members = self._resolve_members(meta)
         history = list_messages(self.chat_id)
+        chat_state_hint = self._derive_chat_state_hint(history, meta)
         try:
             result = classify_user_message(
                 endpoint=endpoint,
@@ -686,22 +981,102 @@ class ChatSessionRunner:
                 initial_topic=meta.initial_topic,
                 history=history,
                 user_message=question,
+                chat_state_hint=chat_state_hint,
             )
         except Exception as e:
-            # 兜底：分类失败默认走 protocol（多视角好过缺席）
-            self._publish_error(f'classify 异常,退化到 start_protocol: {e}', traceback.format_exc())
-            self._task_queue.put(('phase_proposal', {'question': question}))
+            # 兜底:分类失败默认 direct_answer 让首席秘书直接回应,而不是误触发新一轮 protocol
+            self._publish_error(f'classify 异常,退化到 direct_answer: {e}', traceback.format_exc())
+            self._publish_moderator_msg('抱歉,我刚才出了点状况。能再说一遍你的意思吗?', kind='message')
             return
-
-        self._publish_thought(f'分类决策: {result.action}\n理由: {result.reason}')
 
         if result.action == 'direct_answer':
             text = result.direct_answer_text or '(首席秘书选择直接回答但未给出文本)'
             self._publish_moderator_msg(text, kind='message')
             return
+        # v2.1.0: classify 加 4 个元意图作为按钮的自然语言兜底
+        if result.action == 'force_vote':
+            self._publish_system_notice('收到自然语言"投票" — 触发开始投票...')
+            self.request_vote()
+            return
+        if result.action == 'force_close':
+            self._publish_system_notice('收到自然语言"采纳" — 触发当前讨论收口...')
+            self.request_force_close()
+            return
+        if result.action == 'overturn':
+            self._publish_system_notice('收到自然语言"推翻" — 推翻当前结论并重启讨论...')
+            self.request_overturn()
+            return
+        if result.action == 'continue_debate':
+            # 让讨论继续:如果在 awaiting_continue 状态,清掉 pending 并恢复
+            if self._pending_continue_payload:
+                payload = self._pending_continue_payload
+                self._pending_continue_payload = None
+                self._task_queue.put(('phase_debate', payload))
+                self._publish_system_notice('继续自由讨论...')
+            else:
+                self._publish_moderator_msg('当前没在等待继续的位置 — 如果想讨论新议题请直说。', kind='message')
+            return
+        # v2.1.0 自由讨论模式: chitchat → 走 freestyle 调度器(不进流水线)
+        if result.action == 'chitchat':
+            if meta.discussion_kind == 'freestyle':
+                self._task_queue.put(('freestyle_chitchat', {'question': question}))
+                return
+            else:
+                # 协议模式下 LLM 给 chitchat 实际上等价于 direct_answer
+                self._publish_moderator_msg('(收到闲聊消息,但当前是协议讨论模式;如果你想聊天可以在创建群时选自由讨论模式。)', kind='message')
+                return
         # start_protocol → 进流水线
+        # v2.1.0 自由讨论模式: start_protocol 时按 freestyle_fallback_mode 降级到协议风格
+        if meta.discussion_kind == 'freestyle':
+            fallback = meta.freestyle_fallback_mode or 'quick'
+            self._publish_system_notice(
+                f'识别到任务需求,从自由讨论切到协议讨论({fallback})模式跑完决策流程...'
+            )
+            # 临时把当前 chat 的 discussion_mode 改成 fallback,跑完后恢复原 freestyle
+            # 实际上 chat.discussion_mode 在 phase_debate 处使用;这里直接 swap 一次即可
+            meta.discussion_mode = fallback if fallback in ('quick', 'discuss', 'roast') else 'quick'
+            update_chat(meta)
         self._task_queue.put(('phase_proposal', {'question': question}))
         self._discussion_calls += 1  # 首席秘书自己的分类调用算一次
+
+    def _derive_chat_state_hint(self, history, meta) -> str:
+        """给 classify 提供 chat 当前状态的简短描述,让 LLM 在判定元动作时有上下文。"""
+        # v2.1.0: 把 chat 顶层模式作为最高优先级 hint — LLM 据此选 chitchat / direct_answer / start_protocol
+        kind = getattr(meta, 'discussion_kind', 'protocol')
+        kind_prefix = ''
+        if kind == 'freestyle':
+            kind_prefix = (
+                '【chat 顶层模式: 自由讨论 (freestyle)】\n'
+                '本群是闲聊/拟人对话场景,**不在跑决策协议**。\n'
+                '- 用户消息是日常聊天/分享/感想/观点交流/轻量推荐/问"怎么看"或"该不该"但没有要求交付物 → 选 `chitchat`(让群里 agent 平等发言)\n'
+                '- 用户消息明确要求输出方案/文档/代码/计划/评估结论/可执行交付物 → 选 `start_protocol`(切到协议讨论)\n'
+                '- 用户问首席秘书简单问题/请你代答 → 选 `direct_answer`\n'
+                '**注意:freestyle 模式下"聊聊/怎么看/推荐下/我有点焦虑/该不该"默认是 chitchat**,除非用户明确要"给我一套方案/完整分析/落地计划/代码/文档"。\n'
+                'direct_answer 只在用户明确"@首席秘书"或要求你代答时用。\n\n'
+            )
+        else:
+            kind_prefix = '【chat 顶层模式: 协议讨论 (protocol)】\n本群在跑决策流程,chitchat 一般不用(选 direct_answer 或对应元意图)。\n\n'
+
+        if not history:
+            return kind_prefix + '聊天刚创建,还没有任何讨论。'
+        has_final = bool(getattr(meta, 'final_summary', ''))
+        has_analysis = any(m.kind == 'analysis_panel' for m in history)
+        has_debate = any(m.kind == 'debate_utterance' for m in history)
+        has_proposal = any(m.kind in ('proposal_panel', 'consolidated_panel') for m in history)
+        last = history[-1] if history else None
+        awaiting_continue = (last and last.kind == 'message' and last.role == 'moderator'
+                             and '未收口' in (last.text or ''))
+        if has_final:
+            return kind_prefix + '当前已有 final_summary(决策已收口),用户消息可能是:接受、推翻、追问、新议题。'
+        if awaiting_continue:
+            return kind_prefix + '自由讨论已 N 条但还没收口,首席秘书刚问用户"继续 / 投票"。用户的回复大概率是 continue_debate 或 force_vote。'
+        if has_debate:
+            return kind_prefix + '当前在 phase_debate(自由讨论/互怼)阶段,专家正在辩论;还没投票。'
+        if has_analysis:
+            return kind_prefix + '交叉分析已完成,正在进入辩论或投票阶段。'
+        if has_proposal:
+            return kind_prefix + '专家已抛方案,正在 review/分析阶段。'
+        return kind_prefix + '议题刚开始,流水线还没启动。'
 
     # ---- phase 1: proposal ----
 
@@ -744,6 +1119,68 @@ class ChatSessionRunner:
             on_each=_emit_proposal,
         )
 
+        # v2.1.0 R4: 如果 proposal 阶段全员失败(LLM/网络/限流全挂) 不发 proposal_panel
+        # 否则前端看到一个"propose 阶段完成"的 panel 但内容都是 [未响应],下游 review/analysis
+        # 也会跳过 valid_proposer_ids=0 → 流水线静默死掉
+        # 改为发 system_notice 错误并停止流水线,等用户介入(发"继续/重试"会走 _try_resume_after_error)
+        valid_proposers = [p for p in proposals if not p.error and (p.summary or '') not in ('', '(未给出)')]
+        if not valid_proposers:
+            err_count = sum(1 for p in proposals if p.error)
+            self._publish_system_notice(
+                f'⚠️ 后台错误：方案阶段全员失败({err_count}/{len(proposals)} agent 未响应,'
+                f'可能是 LLM 网络中断/限流/积分不足)。流水线已暂停,网络恢复后回复"**继续**"或"**重试**"重新跑方案阶段。'
+            )
+            return
+
+        # v2.1.0 P1: 同质化检测 + 差异化补轮
+        # 跑完第一轮后,让首席秘书评估这 N 份方案是否高度同质化(都奔同一商业模式/产品形态)。
+        # 同质化分 ≥ 60 → 触发"差异化补轮":让 agent 看完第一轮所有方案后补一个被忽略的视角。
+        # 第二轮 sealed parallel 跑(看不到别人写第二份内容),只看到第一轮 listing。
+        # 两轮合并后一起喂 consolidate,主流方案仍保留,光谱扩展。
+        if len(valid_proposers) >= 5:  # < 5 个方案就没必要补轮(本身就少)
+            try:
+                secretary_ep = self._moderator_endpoint()
+                summaries = [p.summary for p in valid_proposers]
+                homo_score, trigger_second = assess_propose_homogeneity(
+                    endpoint=secretary_ep,
+                    question=question,
+                    summaries=summaries,
+                )
+                if trigger_second:
+                    self._publish_system_notice(
+                        f'阶段 1.5/4 — 第一轮方案同质化较高(评估分 {homo_score}/100),'
+                        f'触发"差异化补轮":让各专家看完前 {len(valid_proposers)} 份方案后,'
+                        f'补一个被忽略的角度(约 30-60s)...'
+                    )
+                    # 只让"在第一轮有效产出"的 agent 跑第二轮(失败的不再叫)
+                    second_members = [m for m in members
+                                      if m[0].id in {p.agent_id for p in valid_proposers}]
+                    second_props = run_second_propose_round(
+                        question=question, first_round=proposals,
+                        members=second_members,
+                        timeout_per_agent=30, max_workers=mw,
+                        submit_stagger_s=stagger,
+                        on_each=_emit_proposal,
+                    )
+                    # 过滤"跳过差异化补轮"和 error
+                    extra_valid = [
+                        p for p in second_props
+                        if not p.error and p.summary and '跳过差异化补轮' not in p.summary
+                    ]
+                    if extra_valid:
+                        proposals = proposals + extra_valid
+                        self._publish_system_notice(
+                            f'差异化补轮完成,新增 {len(extra_valid)} 份不同视角方案,'
+                            f'合计 {len(valid_proposers) + len(extra_valid)} 份进入合并阶段。'
+                        )
+                    else:
+                        self._publish_system_notice(
+                            f'差异化补轮全员选择跳过(确实没找到不同角度),按第一轮方案进入合并。'
+                        )
+            except Exception as e:
+                # 同质化检测 / 补轮失败,不影响主流程
+                self._publish_system_notice(f'差异化补轮跳过(评估失败:{str(e)[:60]})')
+
         # 阶段汇总(panel)
         panel_text = self._render_proposal_panel(proposals)
         panel_msg = ChatMessage(
@@ -773,7 +1210,15 @@ class ChatSessionRunner:
         if not question or not meta or not proposals:
             return
         valid_proposals = [p for p in proposals if not p.error]
-        if not valid_proposals:
+        # v2.1.1 Bug #3: valid proposal 太少不值得跑下游(consolidate 本身的产出会很烂)
+        # 之前: not valid_proposals → return (太严苛,基本不触发)
+        # 现在: valid 数 < 2 → 暂停 + 发明确通知,等用户回"继续"
+        if len(valid_proposals) < 2:
+            err_count = sum(1 for p in proposals if p.error)
+            self._publish_system_notice(
+                f'⚠️ 后台错误：方案阶段只有 {len(valid_proposals)} 个有效方案({err_count}/{len(proposals)} agent 未响应),'
+                f'不足以做"合并同源"。流水线已暂停,网络恢复后回复"**继续**"或"**重试**"重跑方案阶段。'
+            )
             return
 
         self._publish_system_notice('阶段 2/5 — 首席秘书正在识别同源方案,合并出共识方案集...')
@@ -787,11 +1232,28 @@ class ChatSessionRunner:
                 timeout=60,
             )
             if result.error:
+                # v2.1.1 Bug #3: consolidate 失败时 — 如果是断网/LLM 错误(network/urlopen)则暂停而非 fallback
+                err_text = str(result.error).lower()
+                if any(kw in err_text for kw in ('urlopen', 'errno', 'unreachable', 'timeout',
+                                                  'connectionerror', 'getaddrinfo')):
+                    self._publish_system_notice(
+                        f'⚠️ 后台错误：合并阶段 LLM 调用失败({result.error[:120]})。'
+                        f'流水线已暂停,网络恢复后回复"**继续**"或"**重试**",系统会从合并阶段续跑。'
+                    )
+                    return
+                # 非网络类失败 → 旧的 fallback 行为(LLM 输出格式错等)
                 self._publish_system_notice(
                     f'⚠️ 首席秘书合并失败({result.error}),系统兜底:每个原始方案各自独立。'
                 )
                 result = consolidation_fallback(proposals)
         except Exception as e:
+            err_text = str(e).lower()
+            if any(kw in err_text for kw in ('urlopen', 'errno', 'unreachable', 'timeout',
+                                              'connectionerror', 'getaddrinfo')):
+                self._publish_system_notice(
+                    f'⚠️ 后台错误：合并阶段网络异常({str(e)[:120]})。回复"继续"重试。'
+                )
+                return
             self._publish_error(f'consolidate 异常,fallback 不合并: {e}', traceback.format_exc())
             result = consolidation_fallback(proposals)
 
@@ -812,7 +1274,21 @@ class ChatSessionRunner:
         self._discussion_calls += 1
 
         # 如果合并后只剩 1 个 cid（全员共识）→ 跳过 vote 直接进 summary
+        # v2.1.0 Bug[24]: 创意议题(命名/文案/代码) 即使共识方向唯一也不能跳,
+        #                  否则每 agent 列的具体候选(产物)会被一句概要揉压丢失;
+        #                  改为照常走 review/analysis 让 agent 评每个候选主推/次推/改进点
         if len(result.consolidated) <= 1:
+            if _has_creative_outputs(proposals, question):
+                self._publish_system_notice(
+                    f'合并后共识方向只剩 1 个,但议题包含具体产物清单(命名/文案/代码),'
+                    f'继续走审查 → 分析 → 投票流程让专家评估每个候选。'
+                )
+                self._task_queue.put(('phase_review', {
+                    'question': question,
+                    'proposals': [p.to_dict() for p in proposals],
+                    'consolidated': [c.to_dict() for c in result.consolidated],
+                }))
+                return
             self._publish_system_notice(
                 f'共识方案合并后只剩 1 个方向,系统跳过分析/投票,直接进最终判断。'
             )
@@ -846,13 +1322,19 @@ class ChatSessionRunner:
         members = self._resolve_silent_members(meta)
         # 链式 filter:proposal 阶段失败的 agent(没有自己的方案) — 让他参与 review 也没基础,
         # 只会泛泛说"我同意合并",对决策无信息量,后续也会缺席,先排除掉
+        # v2.1.0 R2: 中途加入的 agent(joined_at > 上一次 proposal_panel timestamp)虽然没参与
+        # propose,但应该放行参与 review/后续阶段。sealed_rounds builder 内部检测 own_prop 是
+        # None 时切到"中途加入观察者"prompt 段。
         valid_proposer_ids = {p.agent_id for p in proposals if not p.error and p.summary and p.summary != '(未给出)'}
+        late_join_ids = self._collect_late_join_ids(meta)
         if valid_proposer_ids:
-            members = [m for m in members if m[0].id in valid_proposer_ids]
+            members = [m for m in members if m[0].id in valid_proposer_ids or m[0].id in late_join_ids]
         if not members:
             return
+        late_count = sum(1 for m in members if m[0].id in late_join_ids)
+        late_suffix = f', 含 {late_count} 位中途加入' if late_count > 0 else ''
         self._publish_system_notice(
-            f'阶段 2.5/5 — 各专家审查首席秘书的合并方案 ({len(members)} 位独立审查,彼此不看)...'
+            f'阶段 2.5/5 — 各专家审查首席秘书的合并方案 ({len(members)} 位独立审查{late_suffix},彼此不看)...'
         )
 
         def _emit_review(r):
@@ -876,6 +1358,16 @@ class ChatSessionRunner:
             submit_stagger_s=stagger,
             on_each=_emit_review,
         )
+
+        # v2.1.1 Bug #3: review 阶段全员失败 → 暂停而非空走 panel + 继续 analysis
+        valid_reviews = [r for r in reviews if not r.error]
+        if reviews and not valid_reviews:
+            err_count = sum(1 for r in reviews if r.error)
+            self._publish_system_notice(
+                f'⚠️ 后台错误：审查阶段全员失败({err_count}/{len(reviews)} agent 未响应,'
+                f'可能是 LLM 网络中断/限流)。流水线已暂停,网络恢复后回复"**继续**"或"**重试**"重跑审查阶段。'
+            )
+            return
 
         # 汇总 panel
         panel_text = self._render_review_panel(reviews)
@@ -979,7 +1471,18 @@ class ChatSessionRunner:
         self._discussion_calls += 1
 
         # 1 个 cid 全员共识 → 跳过 analysis/vote 直接 summary
+        # v2.1.0 Bug[24]: 创意议题继续走 analysis,让 agent 对单一共识下的多个具体候选评主推/次推/改进点
         if len(result.consolidated) <= 1:
+            if _has_creative_outputs(proposals, question):
+                self._publish_system_notice(
+                    '修订后共识方向只剩 1 个,但议题包含具体产物清单,继续走交叉分析让专家评每个候选。'
+                )
+                self._task_queue.put(('phase_analysis', {
+                    'question': question,
+                    'proposals': [p.to_dict() for p in proposals],
+                    'consolidated': [c.to_dict() for c in result.consolidated],
+                }))
+                return
             self._publish_system_notice('修订后只剩 1 个共识方案,跳过分析/投票直接出最终判断。')
             self._task_queue.put(('phase_summary', {
                 'question': question,
@@ -1010,9 +1513,11 @@ class ChatSessionRunner:
             return
         members = self._resolve_silent_members(meta)
         # 链式 filter:只保留 proposal 阶段产出过 valid 方案的 agent(承袭 review 阶段约束)
+        # v2.1.0 R2: 中途加入者也放行(走 sealed_rounds 内部"中途加入观察者"prompt)
         valid_proposer_ids = {p.agent_id for p in proposals if not p.error and p.summary and p.summary != '(未给出)'}
+        late_join_ids = self._collect_late_join_ids(meta)
         if valid_proposer_ids:
-            members = [m for m in members if m[0].id in valid_proposer_ids]
+            members = [m for m in members if m[0].id in valid_proposer_ids or m[0].id in late_join_ids]
         if not members:
             return
         self._publish_system_notice(
@@ -1048,6 +1553,16 @@ class ChatSessionRunner:
             on_each=_emit_analysis,
         )
 
+        # v2.1.1 Bug #3: analysis 阶段全员失败 → 暂停而非空走 panel + 进 vote(必空)
+        valid_analyses = [a for a in analyses if not a.error]
+        if analyses and not valid_analyses:
+            err_count = sum(1 for a in analyses if a.error)
+            self._publish_system_notice(
+                f'⚠️ 后台错误：分析阶段全员失败({err_count}/{len(analyses)} agent 未响应,'
+                f'可能是 LLM 网络中断/限流)。流水线已暂停,网络恢复后回复"**继续**"或"**重试**"重跑分析阶段。'
+            )
+            return
+
         panel_text = self._render_analysis_panel(analyses, consolidated)
         panel_msg = ChatMessage(
             id='', chat_id=self.chat_id, role='moderator',
@@ -1066,19 +1581,26 @@ class ChatSessionRunner:
         # v1.6.1 三模式路由:
         #   quick   → 直接 vote
         #   discuss → 有分歧时 phase_debate(和谐讨论);全员一致跳过
-        #   roast   → 有分歧时 phase_debate(互怼辩论);全员一致跳过
+        #   roast   → 即使全员一致也进入一轮红队压力测试,符合用户选择"互怼"的模式预期
         valid_analyses = [a for a in analyses if not a.error and a.preferred_cid]
         unique_prefs = {a.preferred_cid for a in valid_analyses}
         mode = getattr(meta, 'discussion_mode', 'quick')
-        wants_debate = mode in ('discuss', 'roast') and len(unique_prefs) > 1
+        force_roast_pressure_test = mode == 'roast' and len(valid_analyses) > 0 and len(unique_prefs) <= 1
+        wants_debate = (
+            (mode == 'discuss' and len(unique_prefs) > 1)
+            or (mode == 'roast' and len(valid_analyses) > 0)
+        )
 
         if wants_debate:
+            if force_roast_pressure_test:
+                self._publish_system_notice('🔥 互怼模式下全员偏好一致 — 仍进入红队压力测试,专门挑共识方案的硬伤。')
             self._task_queue.put(('phase_debate', {
                 'question': question,
                 'proposals': [p.to_dict() for p in proposals],
                 'consolidated': [c.to_dict() for c in consolidated],
                 'analyses': [a.to_dict() for a in analyses],
                 'discussion_mode': mode,
+                'force_roast_pressure_test': force_roast_pressure_test,
             }))
         else:
             if mode in ('discuss', 'roast') and len(unique_prefs) <= 1:
@@ -1114,6 +1636,7 @@ class ChatSessionRunner:
         mode = (payload or {}).get('discussion_mode') or getattr(meta, 'discussion_mode', 'discuss')
         if mode not in ('discuss', 'roast'):
             mode = 'discuss'
+        force_roast_pressure_test = bool((payload or {}).get('force_roast_pressure_test'))
 
         def _emit_debate(u: DebateUtterance):
             if u.error:
@@ -1173,6 +1696,7 @@ class ChatSessionRunner:
                 members=members,
                 prior_utterances=prior_debate,
                 mode=mode,
+                force_pressure_test=force_roast_pressure_test,
                 timeout_per_agent=45,
                 inter_message_delay=(1.0, 2.0),
                 max_utterances=UTTERANCE_LIMIT_PER_ENTRY,
@@ -1199,6 +1723,7 @@ class ChatSessionRunner:
                     'consolidated': [c.to_dict() for c in consolidated],
                     'analyses': [a.to_dict() for a in analyses],
                     'debate_utterances': [u.to_dict() for u in all_utterances],
+                    'force_roast_pressure_test': force_roast_pressure_test,
                 }
                 self._pending_continue_payload = payload_dump
             tip = (
@@ -1217,11 +1742,23 @@ class ChatSessionRunner:
             else:
                 self._publish_system_notice(f'讨论自然结束(共 {spoke_total} 条发言)。')
 
-        # 收尾:让每个 agent @ 首席秘书表态最终立场(只在真有讨论发生时跑)
+        # v2.1.0 方案 B: 自然收口 → 只对"实际在 debate 发过言"的 agent 跑 stance,
+        # stance 末尾 [支持 C#] 即等价投票, 转 Vote(origin='stance') 作为预计算票。
+        # 没参与 debate 的 agent 在 phase_vote 走 silent vote(origin='silent')。
+        # 这样消除 stance + vote 的内容重复,同时保留 silent 投票对非参与者的独立性。
+        precomputed_votes: List[Vote] = []
         if spoke_total > 0:
-            all_utterances = self._run_stance_announcement(
-                question, consolidated, analyses, all_utterances, members,
-            )
+            speaker_ids = {u.agent_id for u in all_utterances if not u.error and u.agent_id}
+            stance_members = [m for m in members if m[0].id in speaker_ids]
+            if stance_members:
+                stance_utterances = self._run_stance_announcement(
+                    question, consolidated, analyses, all_utterances, stance_members,
+                )
+                # stance_utterances 由 _run_stance_announcement 返回的是 debate + 新 stance 拼接,
+                # 实际新 stance 是后半段; 这里直接抽 supports_cid 转 Vote
+                new_stance = [u for u in stance_utterances if u not in all_utterances]
+                precomputed_votes = _stance_to_votes(new_stance, consolidated)
+                all_utterances = stance_utterances
 
         self._task_queue.put(('phase_vote', {
             'question': question,
@@ -1229,33 +1766,19 @@ class ChatSessionRunner:
             'consolidated': [c.to_dict() for c in consolidated],
             'analyses': [a.to_dict() for a in analyses],
             'debate_utterances': [u.to_dict() for u in all_utterances],
+            'precomputed_votes': [v.to_dict() for v in precomputed_votes],
         }))
 
     def _handle_phase_stance_then_vote(self, payload: dict) -> None:
-        """用户在 20 条上限后选投票时走这条:先 stance_announcement,再 vote。"""
-        question = (payload or {}).get('question', '').strip()
-        proposals = [_proposal_from_dict(d) for d in (payload or {}).get('proposals') or []]
-        consolidated = [_consolidated_from_dict(d) for d in (payload or {}).get('consolidated') or []]
-        analyses = [_analysis_from_dict(d) for d in (payload or {}).get('analyses') or []]
-        debate_utterances = [_debate_from_dict(d) for d in (payload or {}).get('debate_utterances') or []]
-        meta = get_chat(self.chat_id)
-        if not question or not meta or not consolidated:
-            return
-        members = self._resolve_silent_members(meta)
-        if not members:
-            return
+        """用户在 20/30 条上限后选投票(强制截断)走这条。
 
-        all_utterances = self._run_stance_announcement(
-            question, consolidated, analyses, debate_utterances, members,
-        )
-
-        self._task_queue.put(('phase_vote', {
-            'question': question,
-            'proposals': [p.to_dict() for p in proposals],
-            'consolidated': [c.to_dict() for c in consolidated],
-            'analyses': [a.to_dict() for a in analyses],
-            'debate_utterances': [u.to_dict() for u in all_utterances],
-        }))
+        v2.1.0 方案 B: 强制截断不是"自然收口仪式",不再跑 stance,直接全员 silent vote。
+        (自然收口的 stance→vote 路径已在 _handle_phase_debate 内闭环处理。)
+        """
+        self._publish_system_notice('收到投票指令,跳过收口仪式,全员独立投票...')
+        # payload 已含 question/proposals/consolidated/analyses/debate_utterances,
+        # 直接转发给 phase_vote,不带 precomputed_votes → phase_vote 全员 silent
+        self._task_queue.put(('phase_vote', payload))
 
     def _run_stance_announcement(self, question, consolidated, analyses,
                                    debate_utterances, members):
@@ -1308,6 +1831,8 @@ class ChatSessionRunner:
         analyses = [_analysis_from_dict(d) for d in (payload or {}).get('analyses') or []]
         # v1.6.1 从 debate 阶段过来时会带辩论历史;直接来(debate_enabled=False)时为空
         debate_utterances = [_debate_from_dict(d) for d in (payload or {}).get('debate_utterances') or []]
+        # v2.1.0: 自然收口路径会带 precomputed_votes (参与辩论者从 stance 转的票)
+        precomputed_votes: List[Vote] = [_vote_from_dict(d) for d in (payload or {}).get('precomputed_votes') or []]
         meta = get_chat(self.chat_id)
         if not question or not meta or not consolidated:
             return
@@ -1318,9 +1843,24 @@ class ChatSessionRunner:
             members = [m for m in members if m[0].id in valid_agent_ids]
         if not members:
             return
-        self._publish_system_notice(
-            f'阶段 4/5 — 沉默投票：{len(members)} 位专家正在独立投票 {len(consolidated)} 个共识方案（看不到彼此的票）...'
-        )
+
+        # v2.1.0 方案 B: 已通过 stance 表态的 agent 跳过 silent vote,只对剩下的跑独立投
+        already_voted_ids = {v.agent_id for v in precomputed_votes if v.agent_id}
+        members_to_vote = [m for m in members if m[0].id not in already_voted_ids]
+
+        if precomputed_votes and members_to_vote:
+            self._publish_system_notice(
+                f'阶段 4/5 — {len(precomputed_votes)} 位经辩论已表态,'
+                f'另 {len(members_to_vote)} 位未参与辩论者独立投票...'
+            )
+        elif precomputed_votes:
+            self._publish_system_notice(
+                f'阶段 4/5 — {len(precomputed_votes)} 位经辩论已完成表态,无需补投。'
+            )
+        else:
+            self._publish_system_notice(
+                f'阶段 4/5 — 沉默投票：{len(members)} 位专家正在独立投票 {len(consolidated)} 个共识方案（看不到彼此的票）...'
+            )
 
         def _emit_vote(v):
             if v.error:
@@ -1337,20 +1877,39 @@ class ChatSessionRunner:
             saved = append_message(self.chat_id, agent_msg)
             self._publish_message_event(saved, finalized=True)
 
-        mw, stagger = self._safe_concurrency(meta, members)
-        # vote 在 debate 之后跑,网关已经预热,即使多模型也加大错峰避免投票失败
-        if debate_utterances:
-            stagger = max(stagger, 0.6)
-        votes = run_silent_vote_round(
-            question=question, consolidated=consolidated, analyses=analyses,
-            members=members,
-            debate_utterances=debate_utterances,
-            timeout_per_agent=30, max_workers=mw,
-            submit_stagger_s=stagger,
-            on_each=_emit_vote,
-        )
+        silent_votes: List[Vote] = []
+        if members_to_vote:
+            mw, stagger = self._safe_concurrency(meta, members_to_vote)
+            # vote 在 debate 之后跑,网关已经预热,即使多模型也加大错峰避免投票失败
+            if debate_utterances:
+                stagger = max(stagger, 0.6)
+            silent_votes = run_silent_vote_round(
+                question=question, consolidated=consolidated, analyses=analyses,
+                members=members_to_vote,
+                debate_utterances=debate_utterances,
+                timeout_per_agent=30, max_workers=mw,
+                submit_stagger_s=stagger,
+                on_each=_emit_vote,
+            )
 
+        # 合并: stance 转的票 + silent 投的票
+        votes: List[Vote] = list(precomputed_votes) + list(silent_votes)
         tally = tally_votes(votes, consolidated)
+
+        # v2.1.0 P6: 投票阶段全员失败 → 暂停流水线,不发 vote_panel,**不进 phase_summary**。
+        # 等网络恢复 + 用户回复"继续/重试" 走 _try_resume_after_error,内部识别"无 vote_panel
+        # 但有 analysis_panel" 状态 → 重跑 phase_vote (而非降级为 phase_summary)。
+        # 这样用户拿到的最终结果仍是有"完整投票数据"的 final,不是 preferred 兜底版。
+        valid_votes = [v for v in votes if not v.error and (v.voted_for_cid or '').strip()]
+        if votes and not valid_votes:
+            err_count = sum(1 for v in votes if v.error)
+            self._publish_system_notice(
+                f'⚠️ 后台错误：投票阶段全员失败({err_count}/{len(votes)} agent 未响应,'
+                f'可能是 LLM 网络中断/限流/积分不足)。流水线已暂停,网络恢复后回复'
+                f'"**继续**"或"**重试**",系统会重新跑投票阶段。'
+            )
+            return
+
         panel_text = self._render_vote_panel(votes, tally, consolidated)
         panel_msg = ChatMessage(
             id='', chat_id=self.chat_id, role='moderator',
@@ -1433,6 +1992,205 @@ class ChatSessionRunner:
 
     # ---- direct relay (用户 @ 单个专家的旁路) ----
 
+    # v2.1.0 自由讨论模式 chitchat handler
+    # 流程: LLM 决定哪 1-3 个 agent 该发言 → 各 agent 串行短发言(可互相 @)
+    # 节流: 同一 agent 60s 内不重复被调度选中(用户主动 @ 不受限,见 relay 路径)
+    _FREESTYLE_AGENT_COOLDOWN_S = 60
+    # 单话题软上限(首席秘书自然过渡)
+    _FREESTYLE_SOFT_LIMIT = 15
+    _FREESTYLE_MID_LIMIT = 30
+    _FREESTYLE_HARD_LIMIT = 50
+    _FREESTYLE_AUTO_ROUNDS = 3
+
+    def _handle_freestyle_chitchat(self, payload: dict) -> None:
+        """自由讨论模式下处理用户闲聊消息:
+        1) 选 1-3 个 agent (基于消息内容 + 角色契合 + 冷却)
+        2) 串行让他们发言(每条短发言,允许互相 @)
+        3) 检测上限 → 首席秘书自然过渡
+        """
+        question = (payload or {}).get('question', '').strip()
+        round_num = int((payload or {}).get('round_num') or 0)
+        meta = get_chat(self.chat_id)
+        if not question or not meta:
+            return
+        members = [m for m in meta.members if not m.is_moderator]
+        if not members:
+            self._publish_moderator_msg('(群里没有专家,无人接话)', kind='message')
+            return
+
+        # 1) 统计当前话题已经发了多少条 agent 消息(粗略:近 30 分钟内 agent 消息数)
+        msgs = list_messages(self.chat_id)
+        recent_threshold = time.time() - 30 * 60
+        recent_agent_msgs = [m for m in msgs
+                             if m.timestamp > recent_threshold
+                             and m.role == 'agent' and m.kind in ('message', 'freestyle_utterance')]
+        recent_count = len(recent_agent_msgs)
+
+        # 2) 上限检测
+        if recent_count >= self._FREESTYLE_HARD_LIMIT:
+            self._publish_moderator_msg(
+                f'(本话题已聊了 {recent_count} 条,我建议起个新话题,或者切到任务模式说说你想做什么。)',
+                kind='message',
+            )
+            return
+
+        # 3) 选 1-3 个 agent(基于消息内容 + 角色契合 + 冷却)
+        cooldown_ids = self._freestyle_cooldown_agents(msgs)
+        candidates = [m for m in members if m.agent_id not in cooldown_ids]
+        if not candidates:
+            # 全员冷却了 → 放松冷却
+            candidates = members
+
+        # 用 LLM 选择 — 节省调用,简单方案先用关键词 + 冷却
+        # TODO 优化: 加 LLM 判断"谁最该回应这条消息"
+        import random as _random
+        if round_num == 0:
+            n_speakers = min(3, len(candidates))
+        else:
+            n_speakers = min(2, len(candidates))
+        chosen = _random.sample(candidates, n_speakers)
+
+        # 4) 串行发言
+        resolved = self._resolve_members(meta)
+        agent_map = {a.id: a for a in resolved}
+        style_hint = self._freestyle_style_hint(meta)
+        # v2.1.1 Bug fix: submit_user_message 已 set _user_just_spoke,这里 task 已被消费
+        # 应清掉,否则后面所有 agent 调度立即 break 一条消息都发不出来
+        self._user_just_spoke.clear()
+        spoke_now = 0
+        for cm in chosen:
+            if self._user_just_spoke.is_set():
+                break  # 用户又说话了(新消息),中止当前批次让新 classify 接手
+            ag = agent_map.get(cm.agent_id)
+            if not ag:
+                continue
+            if self._stream_freestyle_response(ag, meta, question, style_hint):
+                spoke_now += 1
+
+        # 5) 软上限提示
+        after_count = recent_count + spoke_now
+        if (
+            spoke_now > 0
+            and not self._user_just_spoke.is_set()
+            and after_count < self._FREESTYLE_SOFT_LIMIT
+            and round_num + 1 < self._FREESTYLE_AUTO_ROUNDS
+        ):
+            self._task_queue.put(('freestyle_chitchat', {
+                'question': question,
+                'round_num': round_num + 1,
+            }))
+            return
+
+        if after_count >= self._FREESTYLE_SOFT_LIMIT and recent_count < self._FREESTYLE_MID_LIMIT:
+            self._publish_moderator_msg(
+                f'(话题挺有意思,目前已 {after_count} 条 — '
+                f'要继续聊还是换个角度? 你说一句我们再展开。)',
+                kind='message',
+            )
+        elif after_count >= self._FREESTYLE_MID_LIMIT:
+            self._publish_moderator_msg(
+                f'(话题已聊了 {after_count} 条 — 要继续还是起个新方向? '
+                f'如果有具体任务,我可以切到任务模式跑全流程。)',
+                kind='message',
+            )
+
+    def _freestyle_cooldown_agents(self, msgs) -> set:
+        """找出处于冷却中的 agent_id(60 秒内已经被自动调度发过言)。"""
+        now = time.time()
+        out = set()
+        cutoff = now - self._FREESTYLE_AGENT_COOLDOWN_S
+        for m in reversed(msgs[-30:]):
+            if m.timestamp < cutoff:
+                break
+            if m.role == 'agent' and m.kind in ('message', 'freestyle_utterance'):
+                out.add(m.sender_id)
+        return out
+
+    def _freestyle_style_hint(self, meta) -> str:
+        """根据 chat 的 freestyle_style 给 agent 加发言基调提示。"""
+        style = (meta.freestyle_style or '').strip()
+        if not style:
+            return ''
+        # 内置预设
+        preset_hints = {
+            'serious': '严肃 / 克制 / 有理有据,引用论据',
+            'casual': '轻松 / 贴近生活 / 口语化',
+            'humor': '诙谐 / 抖机灵 / 调侃 / 玩梗',
+            'healing': '温和 / 共情 / 不评判 / 偶尔抒情',
+            'brainstorm': '跳跃 / 互相激发 / 敢说怪点子',
+            'argumentative': '杠精 / 来回挑刺 / 爱抬杠',
+            'academic': '引理 / 归谬 / 辩论流程感',
+        }
+        hint = preset_hints.get(style, style)  # 不在预设里 = 用户自定义文本
+        return f'# 发言基调\n{hint}\n'
+
+    def _stream_freestyle_response(self, ag, meta, user_msg, style_hint):
+        """让单个 agent 以 freestyle 风格发言。短一些,允许 @ 别人或用户。"""
+        teammates = [a for a in self._resolve_members(meta) if a.id != ag.id]
+        sys = (
+            f'你是 {ag.name}。\n\n'
+            f'【你的人设】\n{ag.soul_md or ag.identity_md or "(无)"}\n\n'
+            f'【当前情景】\n'
+            f'你在一个自由讨论群聊里(非任务/非决策),群里有 {len(teammates)+1} 位专家 + '
+            f'首席秘书 + 用户。这是闲聊场景,不是 5 阶段决策协议。\n\n'
+            f'{style_hint}\n'
+            f'【发言纪律】\n'
+            f'- 短发言(1-3 句话),口语化\n'
+            f'- 不要给"分析框架/方法论"\n'
+            f'- 不要总结别人的话\n'
+            f'- 可以 @ 别人(`@<name>`)接龙,但每条最多 @ 1 人\n'
+            f'- 如果对话题没共鸣或没新观点,可以说"我先听听"或者简短附和\n'
+            f'- 尽量接住最近一位专家的话,让对话像群聊一样自然往前走\n'
+            f'- **不要写超过 100 字**\n'
+        )
+        from .llm_bridge import LlmMessage
+        endpoint = self._resolve_endpoint_for(ag, meta)
+        if not endpoint:
+            return
+        # 拼 history(只取近 8 条做上下文)
+        history = list_messages(self.chat_id)[-8:]
+        hist_lines = []
+        for m in history:
+            who = m.sender_name or m.sender_id or '?'
+            hist_lines.append(f'[{who}] {(m.text or "")[:120]}')
+        msgs = [
+            LlmMessage('system', sys),
+            LlmMessage('user',
+                f'群聊近 8 条:\n' + '\n'.join(hist_lines) +
+                f'\n\n用户刚说: {user_msg}\n\n请用 1-3 句话发言。'),
+        ]
+        try:
+            text = ''
+            from .llm_bridge import call_llm_stream
+            for chunk in call_llm_stream(endpoint, msgs, timeout=20):
+                if self._user_just_spoke.is_set():
+                    break
+                text += chunk
+            text = text.strip()
+            if not text:
+                return
+            agent_msg = ChatMessage(
+                id='', chat_id=self.chat_id, role='agent',
+                sender_id=ag.id, sender_name=ag.name,
+                text=text, kind='freestyle_utterance', timestamp=time.time(),
+            )
+            saved = append_message(self.chat_id, agent_msg)
+            self._publish_message_event(saved, finalized=True)
+            return True
+        except Exception as e:
+            self._publish_error(f'freestyle 调用 {ag.name} 失败: {e}', '')
+        return False
+
+    def _resolve_endpoint_for(self, ag, meta):
+        """根据 agent + chat member 的 model_override 拿对应 endpoint。"""
+        # 复用现有 endpoint 解析逻辑(查 chat_session 已有方法)
+        members = self._resolve_members(meta)
+        endpoints = self._resolve_silent_members(meta)
+        for a, ep, _role in endpoints:
+            if a.id == ag.id:
+                return ep
+        return None
+
     def _handle_relay(self, payload: dict) -> None:
         agent_id = (payload or {}).get('agent_id', '')
         question = (payload or {}).get('question', '').strip()
@@ -1450,7 +2208,6 @@ class ChatSessionRunner:
             next_speaker=ag.id, speaker_name=ag.name,
             instruction=question, say_to_user='', reason='direct relay', raw='',
         )
-        self._publish_thought(f'用户直接 @ {ag.name},旁路首席秘书')
         self._stream_agent_response(ag, decision, self._resolve_members(meta), meta)
 
     # ---- 阶段 panel 渲染（markdown 文本，extra 里有结构化数据备前端用）----
@@ -1575,18 +2332,6 @@ class ChatSessionRunner:
     # 已删除：_handle_silent_round（v1.2 沉默轮）— v1.3 phase_proposal 取代之。
     # 需要回看历史实现：git checkout v1.2.0
 
-    def _publish_thought(self, text: str) -> None:
-        """首席秘书的思考过程（reason），作为可隐藏的 thought 消息推送."""
-        if not text or not text.strip():
-            return
-        msg = ChatMessage(
-            id='', chat_id=self.chat_id, role='moderator',
-            sender_id=MODERATOR_ID, sender_name=get_moderator_name(),
-            mentioned=[], text=text.strip(), kind='thought',
-            timestamp=time.time(),
-        )
-        msg = append_message(self.chat_id, msg)
-        self._publish_message_event(msg, finalized=True)
 
     # 已删除：_schedule_next_turn（v1.0-1.2 首席秘书-as-dispatcher 调度）— v1.3 由
     # _handle_classify + 5 个 phase handler 取代之。需要回看：git checkout v1.2.0
