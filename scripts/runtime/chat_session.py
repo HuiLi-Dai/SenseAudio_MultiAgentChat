@@ -135,6 +135,17 @@ def _stance_to_votes(stance_utterances, consolidated) -> List[Vote]:
     return votes
 
 
+def _vote_origin_summary(votes: List[Vote]) -> dict:
+    stance = [v for v in votes if not v.error and getattr(v, 'origin', '') == 'stance']
+    silent = [v for v in votes if not v.error and getattr(v, 'origin', 'silent') != 'stance']
+    return {
+        'stance_count': len(stance),
+        'silent_count': len(silent),
+        'stance_agents': [v.agent_name for v in stance],
+        'silent_agents': [v.agent_name for v in silent],
+    }
+
+
 def _vote_from_dict(d: dict) -> Vote:
     return Vote(
         agent_id=d.get('agent_id', ''), agent_name=d.get('agent_name', ''),
@@ -158,6 +169,11 @@ def _consolidated_from_dict(d: dict) -> ConsolidatedProposal:
         rationale=d.get('rationale', ''),
         merged_proposer_names=list(d.get('merged_proposer_names') or []),
         distinctive_axis=d.get('distinctive_axis', ''),
+        fallback=bool(d.get('fallback', False)),
+        source_summary=d.get('source_summary', ''),
+        source_key_choices=d.get('source_key_choices', ''),
+        source_rationale=d.get('source_rationale', ''),
+        source_output=d.get('source_output', ''),
     )
 
 
@@ -698,6 +714,9 @@ class ChatSessionRunner:
                 'recommended_plan': meta.final_summary,
                 'vote_round': meta.vote_round,
             })
+            self._publish_system_notice(
+                f'上一轮结论已标记为历史结论（第 {meta.vote_round or 1} 轮）,正在重新讨论新方向...'
+            )
             meta.final_summary = ''
             meta.status = 'active'
             update_chat(meta)
@@ -1428,6 +1447,7 @@ class ChatSessionRunner:
                 v1_consolidated=v1_consolidated,
                 reviews=reviews,
                 valid_proposer_names=valid_proposers,
+                proposals=proposals,
                 moderator_endpoint=mod_endpoint,
                 moderator_name=get_moderator_name(),
                 timeout=60,
@@ -1910,6 +1930,7 @@ class ChatSessionRunner:
             )
             return
 
+        origin_summary = _vote_origin_summary(votes)
         panel_text = self._render_vote_panel(votes, tally, consolidated)
         panel_msg = ChatMessage(
             id='', chat_id=self.chat_id, role='moderator',
@@ -1920,6 +1941,7 @@ class ChatSessionRunner:
                 'votes': [v.to_dict() for v in votes],
                 'tally': tally,
                 'consolidated': [c.to_dict() for c in consolidated],
+                'origin_summary': origin_summary,
             },
         )
         saved = append_message(self.chat_id, panel_msg)
@@ -1934,6 +1956,7 @@ class ChatSessionRunner:
             'analyses': [a.to_dict() for a in analyses],
             'votes': [v.to_dict() for v in votes],
             'tally': tally,
+            'origin_summary': origin_summary,
             'debate_utterances': [u.to_dict() for u in debate_utterances],
         }))
 
@@ -1946,6 +1969,7 @@ class ChatSessionRunner:
         analyses = [_analysis_from_dict(d) for d in (payload or {}).get('analyses') or []]
         votes = [_vote_from_dict(d) for d in (payload or {}).get('votes') or []]
         tally = (payload or {}).get('tally') or {}
+        origin_summary = (payload or {}).get('origin_summary') or _vote_origin_summary(votes)
         unanimous = bool((payload or {}).get('unanimous', False))
         debate_utterances = [_debate_from_dict(d) for d in (payload or {}).get('debate_utterances') or []]
         meta = get_chat(self.chat_id)
@@ -1971,16 +1995,24 @@ class ChatSessionRunner:
             self._publish_error(f'final_summary 失败: {e}', traceback.format_exc())
             return
 
-        # 直接落库为 final_summary,前端按既有 final_summary 渲染
+        # 直接落库为 final_summary,前端按既有 final_summary 渲染。
+        # vote_round 作为用户可见轮次,用于推翻/重跑后区分历史结论和当前结论。
+        final_round = int(getattr(meta, 'vote_round', 0) or 0) + 1
         msg = ChatMessage(
             id='', chat_id=self.chat_id, role='moderator',
             sender_id=MODERATOR_ID, sender_name=get_moderator_name(),
             mentioned=['user'], text=summary_text,
             kind='final_summary', timestamp=time.time(),
+            extra={
+                'vote_round': final_round,
+                'is_current': True,
+                'vote_origin_summary': origin_summary,
+            },
         )
         saved = append_message(self.chat_id, msg)
         # 同步存到 meta.final_summary,旧的"采纳/推翻"按钮可继续使用
         meta.final_summary = summary_text
+        meta.vote_round = final_round
         meta.status = 'active'
         update_chat(meta)
         self._publish_message_event(saved, finalized=True)
@@ -2310,6 +2342,13 @@ class ChatSessionRunner:
                             consolidated: List[ConsolidatedProposal]) -> str:
         cid_to_concept = {c.cid: c.concept for c in consolidated}
         lines = ['🗳️ **阶段 4：沉默投票** — 各专家独立投票共识方案（看不到彼此）', '']
+        origin_summary = _vote_origin_summary(votes)
+        if origin_summary['stance_count']:
+            lines.append(
+                f"注：本轮 {origin_summary['stance_count']} 票来自讨论收尾表态，"
+                f"{origin_summary['silent_count']} 票来自后续独立投票。"
+            )
+            lines.append('')
         if tally:
             sorted_tally = sorted(tally.items(), key=lambda kv: -kv[1])
             lines.append('**票数分布**：')
@@ -2323,8 +2362,9 @@ class ChatSessionRunner:
                 lines.append(f'- **{v.agent_name}**：[未响应]')
                 continue
             change_tag = ' ⟳ 改变倾向' if v.changed_from_analysis else ''
+            origin_tag = '（讨论表态折算）' if getattr(v, 'origin', '') == 'stance' else ''
             label = cid_to_concept.get(v.voted_for_cid, v.voted_for_label)
-            lines.append(f'- **{v.agent_name}** → **{v.voted_for_cid}** ({label}){change_tag}：{v.reason}')
+            lines.append(f'- **{v.agent_name}** → **{v.voted_for_cid}** ({label}){change_tag}{origin_tag}：{v.reason}')
             if v.changed_from_analysis and v.change_basis:
                 lines.append(f'    依据：{v.change_basis}')
         return '\n'.join(lines)

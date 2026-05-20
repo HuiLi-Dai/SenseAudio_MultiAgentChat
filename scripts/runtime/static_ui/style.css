@@ -1115,6 +1115,36 @@ body {
   border: 1px solid rgba(110, 92, 74, 0.4);
   font-size: 14px;
 }
+.msg.kind-final_summary.historical-final .bubble {
+  background: var(--bg);
+  border-color: var(--border);
+  color: var(--text-muted);
+}
+.final-state-badge {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: 1px solid transparent;
+}
+.final-state-badge.current {
+  color: var(--accent-hover);
+  background: rgba(168, 95, 77, 0.08);
+  border-color: rgba(168, 95, 77, 0.25);
+}
+.final-state-badge.old {
+  color: var(--text-muted);
+  background: var(--bg-elev-2);
+  border-color: var(--border);
+}
+.historical-final-note {
+  margin-bottom: 8px;
+  padding: 7px 9px;
+  border-radius: 6px;
+  background: rgba(110, 92, 74, 0.08);
+  border: 1px solid rgba(110, 92, 74, 0.22);
+  color: var(--text-muted);
+  font-size: 12.5px;
+}
 .msg.kind-vote_request .bubble {
   background: var(--accent-soft);
   border: 1px solid rgba(168, 95, 77, 0.4);
@@ -2499,6 +2529,29 @@ button { font-family: inherit; }
   color: #6E5C4A;
   border-radius: 4px;
   border: 1px solid rgba(110, 92, 74, 0.28);
+}
+.vote-origin {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+  background: var(--bg-elev-2);
+}
+.vote-origin.stance {
+  color: var(--accent-hover);
+  background: rgba(168, 95, 77, 0.08);
+  border-color: rgba(168, 95, 77, 0.25);
+}
+.vote-origin-summary,
+.fallback-proposal-note {
+  margin-bottom: 8px;
+  padding: 7px 9px;
+  border-radius: 6px;
+  background: rgba(168, 95, 77, 0.06);
+  border: 1px solid rgba(168, 95, 77, 0.20);
+  color: var(--text);
+  font-size: 12.5px;
 }
 
 /* vote_panel 票数横向条形 */

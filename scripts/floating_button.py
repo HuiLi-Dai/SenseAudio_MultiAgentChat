@@ -111,6 +111,54 @@ def get_default_position(panel_size):
     return x, y
 
 
+def _rect_intersection_area(a, b) -> float:
+    ax1, ay1 = a.origin.x, a.origin.y
+    ax2, ay2 = ax1 + a.size.width, ay1 + a.size.height
+    bx1, by1 = b.origin.x, b.origin.y
+    bx2, by2 = bx1 + b.size.width, by1 + b.size.height
+    iw = max(0, min(ax2, bx2) - max(ax1, bx1))
+    ih = max(0, min(ay2, by2) - max(ay1, by1))
+    return iw * ih
+
+
+def _best_visible_screen_for_rect(rect):
+    """返回 rect 最适合归属的当前屏幕。
+
+    多屏断开后,保存的坐标可能还在旧扩展屏区域。此时不能用中心点 fallback
+    到旧侧边吸附逻辑,要选与当前可见区域重叠最多的屏幕;完全无重叠则回主屏。
+    """
+    screens = NSScreen.screens() or []
+    best = None
+    best_area = 0
+    for s in screens:
+        area = _rect_intersection_area(rect, s.visibleFrame())
+        if area > best_area:
+            best = s
+            best_area = area
+    if best is not None and best_area > 0:
+        return best
+    return NSScreen.mainScreen()
+
+
+def clamp_rect_to_visible_screen(rect, margin=8):
+    """把窗口完整推回当前屏幕可见区域内。"""
+    screen = _best_visible_screen_for_rect(rect)
+    if screen is None:
+        return rect.origin.x, rect.origin.y, None
+    sf = screen.visibleFrame()
+    min_x = sf.origin.x + margin
+    max_x = sf.origin.x + sf.size.width - rect.size.width - margin
+    min_y = sf.origin.y + margin
+    max_y = sf.origin.y + sf.size.height - rect.size.height - margin
+    if max_x < min_x:
+        min_x = max_x = sf.origin.x + max(0, (sf.size.width - rect.size.width) / 2)
+    if max_y < min_y:
+        min_y = max_y = sf.origin.y + max(0, (sf.size.height - rect.size.height) / 2)
+    x = min(max(rect.origin.x, min_x), max_x)
+    y = min(max(rect.origin.y, min_y), max_y)
+    return x, y, screen
+
+
 def _screen_containing_rect(rect):
     """找出包含给定 rect 中心点的屏幕。多屏扩展时返回球真正所在的屏。
     没找到(球在屏幕外)→ 返回主屏 fallback。"""
@@ -122,7 +170,7 @@ def _screen_containing_rect(rect):
         if (f.origin.x <= cx < f.origin.x + f.size.width
                 and f.origin.y <= cy < f.origin.y + f.size.height):
             return s
-    return NSScreen.mainScreen()
+    return _best_visible_screen_for_rect(rect)
 
 
 def _screen_containing_point(x, y):
@@ -449,6 +497,8 @@ class FloatingButtonController(NSObject):
             sx, sy = get_default_position(size)
 
         rect = NSMakeRect(sx, sy, size.width, size.height)
+        cx, cy, _ = clamp_rect_to_visible_screen(rect)
+        rect = NSMakeRect(cx, cy, size.width, size.height)
 
         # 用 NSPanel + NonactivatingPanel：点击不抢焦点
         style_mask = NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
@@ -480,6 +530,7 @@ class FloatingButtonController(NSObject):
 
         self._panel = panel
         self._view = view
+        self._ensurePanelVisible(save=True)
 
         # 动画 timer（呼吸效果）
         self._timer = NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(
@@ -503,6 +554,27 @@ class FloatingButtonController(NSObject):
     # ------- 贴边收纳 -------
 
     @objc.python_method
+    def _ensurePanelVisible(self, save=False):
+        """多屏切换/断开后,保证悬浮窗仍在当前可见屏幕里。"""
+        if self._panel is None:
+            return None
+        wf = self._panel.frame()
+        x, y, screen = clamp_rect_to_visible_screen(wf)
+        moved = abs(x - wf.origin.x) > 0.5 or abs(y - wf.origin.y) > 0.5
+        if moved:
+            self._tucked_side = None
+            self._is_revealed = False
+            self._mouse_left_at = None
+            self._full_origin = (x, y)
+            self._panel.setFrame_display_animate_(
+                NSMakeRect(x, y, wf.size.width, wf.size.height),
+                True, False,
+            )
+            if save:
+                save_position(x, y)
+        return screen
+
+    @objc.python_method
     def _maybeSnapAfterDrag(self, animate=True):
         """drag 结束时调用：检查是否离屏幕边缘足够近，是 → 进入 tuck 态。
 
@@ -511,6 +583,7 @@ class FloatingButtonController(NSObject):
         (避免球被 tuck 到两屏交界处,实际被相邻屏挡住、无法 hover 唤出)。"""
         if self._panel is None:
             return
+        self._ensurePanelVisible(save=True)
         wf = self._panel.frame()
         screen = _screen_containing_rect(wf)
         if screen is None:
@@ -574,11 +647,14 @@ class FloatingButtonController(NSObject):
             y = sf.origin.y
         elif side == 'top':
             y = sf.origin.y + sf.size.height - wf.size.height
-        return (x, y)
+        rect = NSMakeRect(x, y, wf.size.width, wf.size.height)
+        cx, cy, _ = clamp_rect_to_visible_screen(rect, margin=0)
+        return (cx, cy)
 
     @objc.python_method
     def _tuckedPosition(self, side, sf, wf):
-        x, y = self._full_origin
+        full_rect = NSMakeRect(self._full_origin[0], self._full_origin[1], wf.size.width, wf.size.height)
+        x, y, _ = clamp_rect_to_visible_screen(full_rect, margin=0)
         if side == 'left':
             x = sf.origin.x - wf.size.width + TUCK_VISIBLE_PX
         elif side == 'right':
@@ -591,6 +667,23 @@ class FloatingButtonController(NSObject):
 
     def pollTuck_(self, _t):
         if self._tucked_side is None or self._panel is None or self._full_origin is None:
+            # 处理扩展屏断开/布局变化:普通态直接把窗体拉回当前任一可见屏幕。
+            self._ensurePanelVisible(save=True)
+            return
+        # 收纳态不能 clamp 当前半隐藏 frame,否则会破坏贴边收纳。只校正收纳前的完整位置。
+        wf0 = self._panel.frame()
+        full_rect = NSMakeRect(self._full_origin[0], self._full_origin[1], wf0.size.width, wf0.size.height)
+        fx, fy, _ = clamp_rect_to_visible_screen(full_rect)
+        if abs(fx - self._full_origin[0]) > 0.5 or abs(fy - self._full_origin[1]) > 0.5:
+            self._tucked_side = None
+            self._is_revealed = False
+            self._mouse_left_at = None
+            self._full_origin = (fx, fy)
+            self._panel.setFrame_display_animate_(
+                NSMakeRect(fx, fy, wf0.size.width, wf0.size.height),
+                True, False,
+            )
+            save_position(fx, fy)
             return
         # 拖动中不 retuck（让用户能从 tuck 态拽出来）
         if self._view and self._view._mouse_down_at is not None:
@@ -888,6 +981,8 @@ class FloatingButtonController(NSObject):
     def menuResetPos_(self, _s):
         size = self._panel.frame().size
         x, y = get_default_position(size)
+        rect = NSMakeRect(x, y, size.width, size.height)
+        x, y, _ = clamp_rect_to_visible_screen(rect)
         self._tucked_side = None
         self._is_revealed = False
         self._full_origin = (x, y)

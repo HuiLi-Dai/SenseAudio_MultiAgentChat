@@ -10,14 +10,85 @@ LOG_DIR="$SCRIPT_DIR/logs"
 LOG_FILE="$LOG_DIR/runtime.log"
 PID_FILE="$LOG_DIR/runtime.pid"
 PORT_FILE="$LOG_DIR/web.port"
+LAUNCHD_LABEL="com.senseaudio.multiagentchat.daemon"
+LAUNCHD_PLIST="$LOG_DIR/${LAUNCHD_LABEL}.plist"
 
 mkdir -p "$LOG_DIR"
+
+daemon_pids() {
+    pgrep -f "[a]gent_chat\.py serve" 2>/dev/null || true
+}
 
 is_running() {
     [ -f "$PID_FILE" ] || return 1
     local pid
     pid=$(cat "$PID_FILE" 2>/dev/null || echo "")
     [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null
+}
+
+xml_escape() {
+    printf '%s' "$1" \
+        | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' -e 's/"/\&quot;/g'
+}
+
+launchd_domain() {
+    echo "gui/$(id -u)"
+}
+
+launchd_target() {
+    echo "$(launchd_domain)/$LAUNCHD_LABEL"
+}
+
+write_launchd_plist() {
+    {
+        cat <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>${LAUNCHD_LABEL}</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>$(xml_escape "$VENV_PY")</string>
+        <string>$(xml_escape "$SCRIPT_DIR/scripts/agent_chat.py")</string>
+        <string>serve</string>
+EOF
+        for arg in "$@"; do
+            printf '        <string>%s</string>\n' "$(xml_escape "$arg")"
+        done
+        cat <<EOF
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>WorkingDirectory</key>
+    <string>$(xml_escape "$SCRIPT_DIR")</string>
+    <key>StandardOutPath</key>
+    <string>$(xml_escape "$LOG_FILE")</string>
+    <key>StandardErrorPath</key>
+    <string>$(xml_escape "$LOG_FILE")</string>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PATH</key>
+        <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    </dict>
+</dict>
+</plist>
+EOF
+    } > "$LAUNCHD_PLIST"
+}
+
+stop_launchd_job() {
+    [ "$(uname)" = "Darwin" ] || return 0
+    launchctl bootout "$(launchd_target)" >/dev/null 2>&1 || true
+    [ -f "$LAUNCHD_PLIST" ] && launchctl bootout "$(launchd_domain)" "$LAUNCHD_PLIST" >/dev/null 2>&1 || true
+}
+
+start_with_launchd() {
+    [ "$(uname)" = "Darwin" ] || return 1
+    write_launchd_plist "$@"
+    stop_launchd_job
+    launchctl bootstrap "$(launchd_domain)" "$LAUNCHD_PLIST" >/dev/null 2>&1
 }
 
 cmd="${1:-start}"
@@ -36,22 +107,28 @@ case "$cmd" in
             exit 0
         fi
         # v2.1.1 Bug #4: 即使 PID 文件没有,也要确保没有其它 agent_chat.py serve 进程残留(双 daemon 隐患)
-        stale_pids=$(pgrep -f "agent_chat\.py serve" 2>/dev/null || true)
+        stale_pids=$(daemon_pids)
         if [ -n "$stale_pids" ]; then
             echo "[run_daemon] 检测到残留进程 $(echo $stale_pids | tr ' ' ',') ,先清理"
             echo "$stale_pids" | xargs kill 2>/dev/null || true
             sleep 0.5
-            stale_pids=$(pgrep -f "agent_chat\.py serve" 2>/dev/null || true)
+            stale_pids=$(daemon_pids)
             [ -n "$stale_pids" ] && echo "$stale_pids" | xargs kill -9 2>/dev/null || true
             rm -f "$PORT_FILE"
         fi
-        nohup "$VENV_PY" "$SCRIPT_DIR/scripts/agent_chat.py" serve "$@" \
-            >"$LOG_FILE" 2>&1 &
-        bg_pid=$!
-        echo "$bg_pid" > "$PID_FILE"
-        disown "$bg_pid" 2>/dev/null || true
-        sleep 0.8
-        if kill -0 "$bg_pid" 2>/dev/null; then
+        if start_with_launchd "$@"; then
+            sleep 1.0
+            bg_pid=$(daemon_pids | head -n 1)
+            [ -n "$bg_pid" ] && echo "$bg_pid" > "$PID_FILE"
+        else
+            nohup "$VENV_PY" "$SCRIPT_DIR/scripts/agent_chat.py" serve "$@" \
+                >"$LOG_FILE" 2>&1 &
+            bg_pid=$!
+            echo "$bg_pid" > "$PID_FILE"
+            disown "$bg_pid" 2>/dev/null || true
+            sleep 0.8
+        fi
+        if [ -n "${bg_pid:-}" ] && kill -0 "$bg_pid" 2>/dev/null; then
             echo "[run_daemon] 已启动 (PID=$bg_pid)"
             sleep 0.5
             if [ -f "$PORT_FILE" ]; then
@@ -74,7 +151,8 @@ case "$cmd" in
 
     stop)
         # v2.1.1 Bug #4: PID 文件可能丢/写错,改成 pkill 兜底,确保所有 agent_chat.py serve 进程都死
-        target_pids=$(pgrep -f "agent_chat\.py serve" 2>/dev/null || true)
+        stop_launchd_job
+        target_pids=$(daemon_pids)
         if [ -z "$target_pids" ]; then
             echo "[run_daemon] 未运行"
             rm -f "$PID_FILE" "$PORT_FILE"
@@ -85,12 +163,12 @@ case "$cmd" in
         echo "$target_pids" | xargs kill 2>/dev/null || true
         # 等最多 1.5s
         for i in 1 2 3 4 5; do
-            target_pids=$(pgrep -f "agent_chat\.py serve" 2>/dev/null || true)
+            target_pids=$(daemon_pids)
             [ -z "$target_pids" ] && break
             sleep 0.3
         done
         # 仍有残留 → SIGKILL
-        target_pids=$(pgrep -f "agent_chat\.py serve" 2>/dev/null || true)
+        target_pids=$(daemon_pids)
         if [ -n "$target_pids" ]; then
             echo "[run_daemon] 强杀 $(echo $target_pids | tr ' ' ',')"
             echo "$target_pids" | xargs kill -9 2>/dev/null || true
@@ -106,7 +184,14 @@ case "$cmd" in
         ;;
 
     status)
-        if is_running; then
+        real_pids=$(daemon_pids)
+        if [ -n "$real_pids" ]; then
+            echo "[run_daemon] 运行中 PID=$(echo $real_pids | tr ' ' ',')"
+            ps -p "$(echo "$real_pids" | head -n 1)" -o pid,stat,etime,command 2>/dev/null || true
+            if [ -f "$PORT_FILE" ]; then
+                echo "[run_daemon] Web UI: http://127.0.0.1:$(cat "$PORT_FILE")"
+            fi
+        elif is_running; then
             pid=$(cat "$PID_FILE")
             echo "[run_daemon] 运行中 PID=$pid"
             ps -p "$pid" -o pid,stat,etime,command 2>/dev/null || true

@@ -138,6 +138,11 @@ class ConsolidatedProposal:
     rationale: str                          # ≤40 字
     merged_proposer_names: List[str]        # 被合到这里的原始 agent 名
     distinctive_axis: str                   # ≤30 字, 跟其他 cid 的本质差异
+    fallback: bool = False                  # True = 系统兜底补入的未合并方案
+    source_summary: str = ''                # fallback 时带入原始方案概要,避免后续"信息不足"
+    source_key_choices: str = ''
+    source_rationale: str = ''
+    source_output: str = ''
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -609,7 +614,11 @@ def _build_consolidate_prompt(question: str, proposals: List[Proposal],
     ]
 
 
-def _parse_consolidation(raw: str, valid_proposer_names: List[str]) -> ConsolidationResult:
+def _parse_consolidation(
+    raw: str,
+    valid_proposer_names: List[str],
+    proposal_lookup: Optional[Dict[str, Proposal]] = None,
+) -> ConsolidationResult:
     """解析首席秘书输出的 JSON。如果 JSON 格式不对、字段缺失、覆盖关系不对,返回 error。"""
     import json
     # 容错 markdown 包裹
@@ -660,16 +669,29 @@ def _parse_consolidation(raw: str, valid_proposer_names: List[str]) -> Consolida
             distinctive_axis=str(c.get('distinctive_axis', '')).strip()[:60],
         ))
 
-    # 漏掉的 proposer 自动各自成 cid（兜底,防 LLM 漏写）
+    proposal_lookup = proposal_lookup or {}
+
+    # 漏掉的 proposer 自动各自成 cid（兜底,防 LLM 漏写）。
+    # 关键:兜底方案也必须携带原始方案详情,否则 analysis 阶段只能输出"信息不足"。
     missing = [n for n in valid_proposer_names if n not in seen_proposer_names]
     for n in missing:
+        p = proposal_lookup.get(n)
+        summary = (p.summary if p else '').strip()
+        key_choices = (p.key_choices if p else '').strip()
+        rationale = (p.rationale if p else '').strip()
+        output = (p.output if p else '').strip()
         consolidated.append(ConsolidatedProposal(
             cid=f'C{len(consolidated)+1}',
-            concept=f'{n} 的独立方案（未被首席秘书合并）',
-            key_choices='(同其原始方案)',
-            rationale='(首席秘书未给出合并理由,作为独立方案保留)',
+            concept=summary[:60] or f'{n} 的独立方案',
+            key_choices=key_choices[:60] or '(原始方案未提供关键选择)',
+            rationale=rationale[:80] or '(原始方案未提供理由)',
             merged_proposer_names=[n],
-            distinctive_axis='(系统兜底添加)',
+            distinctive_axis='首席秘书漏合并,系统按原始方案保留',
+            fallback=True,
+            source_summary=summary[:120],
+            source_key_choices=key_choices[:120],
+            source_rationale=rationale[:160],
+            source_output=output[:500],
         ))
 
     if not consolidated:
@@ -718,7 +740,8 @@ def run_consolidate_round(
             consolidated=[], merge_reasoning='', raw_text='',
             error=f'consolidate LLM 调用失败: {e}',
         )
-    return _parse_consolidation(raw, valid_proposers)
+    proposal_lookup = {p.agent_name: p for p in proposals if not p.error}
+    return _parse_consolidation(raw, valid_proposers, proposal_lookup)
 
 
 def consolidation_fallback(proposals: List[Proposal]) -> ConsolidationResult:
@@ -736,6 +759,10 @@ def consolidation_fallback(proposals: List[Proposal]) -> ConsolidationResult:
             rationale=p.rationale,
             merged_proposer_names=[p.agent_name],
             distinctive_axis='(未合并,各自独立)',
+            source_summary=p.summary,
+            source_key_choices=p.key_choices,
+            source_rationale=p.rationale,
+            source_output=p.output,
         ))
     return ConsolidationResult(
         consolidated=consolidated,
@@ -985,7 +1012,11 @@ def _build_consolidate_v2_prompt(question: str,
     ]
 
 
-def _parse_consolidation_v2(raw: str, valid_proposer_names: List[str]) -> ConsolidationResult:
+def _parse_consolidation_v2(
+    raw: str,
+    valid_proposer_names: List[str],
+    proposal_lookup: Optional[Dict[str, Proposal]] = None,
+) -> ConsolidationResult:
     """v2 解析:跟 v1 一样但额外抽 review_decisions。"""
     import json
     s = (raw or '').strip()
@@ -999,7 +1030,7 @@ def _parse_consolidation_v2(raw: str, valid_proposer_names: List[str]) -> Consol
             error=f'v2 JSON 解析失败: {e}', revision='revised',
         )
     # 复用 v1 的 consolidated 解析逻辑
-    base = _parse_consolidation(raw, valid_proposer_names)
+    base = _parse_consolidation(raw, valid_proposer_names, proposal_lookup)
     if base.error:
         base.revision = 'revised'
         return base
@@ -1028,6 +1059,7 @@ def run_consolidate_v2_round(
     valid_proposer_names: List[str],
     moderator_endpoint: AgentEndpoint,
     moderator_name: str,
+    proposals: Optional[List[Proposal]] = None,
     timeout: int = 60,
 ) -> ConsolidationResult:
     """首席秘书单调,基于 v1 + 各 agent 异议输出修订后的合并。"""
@@ -1039,7 +1071,8 @@ def run_consolidate_v2_round(
             consolidated=[], merge_reasoning='', raw_text='',
             error=f'consolidate v2 LLM 调用失败: {e}', revision='revised',
         )
-    return _parse_consolidation_v2(raw, valid_proposer_names)
+    proposal_lookup = {p.agent_name: p for p in (proposals or []) if not p.error}
+    return _parse_consolidation_v2(raw, valid_proposer_names, proposal_lookup)
 
 
 # ============== 阶段 2: 交叉分析 ==============

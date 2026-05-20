@@ -534,8 +534,10 @@ function renderMessages() {
     return;
   }
   box.classList.remove('empty');
+  const finalIds = (state.messages || []).filter(m => m.kind === 'final_summary').map(m => m.id);
+  const currentFinalId = finalIds.length ? finalIds[finalIds.length - 1] : null;
   for (const m of state.messages) {
-    box.appendChild(renderMessageEl(m));
+    box.appendChild(renderMessageEl(m, { currentFinalId, finalCount: finalIds.length }));
   }
   // 切换 chat 等同重新进入,清掉 sticky 状态;首次渲染肯定要落底
   state.userScrolledUp = false;
@@ -985,6 +987,10 @@ function renderAnalysisBody(a) {
   return wrap;
 }
 
+function voteOriginLabel(v) {
+  return v && v.origin === 'stance' ? '讨论表态折算' : '独立投票';
+}
+
 function renderVoteBallotBody(v) {
   const wrap = el('div', { class: 'initial-position' });
   const head = el('div', { class: 'vote-ballot-head' });
@@ -996,6 +1002,8 @@ function renderVoteBallotBody(v) {
   if (v.changed_from_analysis) {
     head.appendChild(el('span', { class: 'vote-changed' }, '⟳ 改变倾向'));
   }
+  head.appendChild(el('span', { class: `vote-origin ${v.origin === 'stance' ? 'stance' : 'silent'}` },
+    voteOriginLabel(v)));
   wrap.appendChild(head);
   wrap.appendChild(_pField('理由', v.reason));
   if (v.changed_from_analysis && v.change_basis) {
@@ -1031,6 +1039,11 @@ function renderConsolidatedPanelBody(extra) {
     row.appendChild(_pField('关键选择', c.key_choices));
     row.appendChild(_pField('理由', c.rationale));
     row.appendChild(_pField('差异点', c.distinctive_axis));
+    if (c.fallback) {
+      row.appendChild(el('div', { class: 'fallback-proposal-note' },
+        '系统补入：首席秘书漏合并该原始方案，已按原始内容保留，供后续分析/投票使用。'));
+      if (c.source_output) row.appendChild(_pField('原始产物', c.source_output));
+    }
     const merged = (c.merged_proposer_names || []).join('、') || '(无)';
     const mergedRow = el('div', { class: 'consolidated-merged' });
     mergedRow.appendChild(el('span', { class: 'position-field-label' }, '涵盖原始方案：'));
@@ -1340,6 +1353,15 @@ function renderVotePanelBody(votes, tally, consolidated) {
   wrap.appendChild(el('div', { class: 'position-snapshot-title' }, '投票阶段汇总'));
 
   const meta = el('div', { class: 'panel-meta' });
+  const stanceVotes = ok.filter(v => v.origin === 'stance');
+  const silentVotes = ok.filter(v => v.origin !== 'stance');
+  if (stanceVotes.length) {
+    const origin = el('div', { class: 'vote-origin-summary' });
+    origin.appendChild(el('strong', {}, '计票来源：'));
+    origin.appendChild(el('span', {},
+      `${stanceVotes.length} 票来自讨论收尾表态，${silentVotes.length} 票来自后续独立投票。`));
+    meta.appendChild(origin);
+  }
 
   // 1) tally 直方图(必须保留 — 这是决策结果)
   const tallyEntries = Object.entries(tally).sort((a, b) => b[1] - a[1]);
@@ -1382,6 +1404,8 @@ function renderVotePanelBody(votes, tally, consolidated) {
       head.appendChild(el('span', { class: 'vote-arrow' }, '→'));
       head.appendChild(el('span', { class: 'vote-target' },
         `${v.voted_for_cid}${cidLabel[v.voted_for_cid] ? ' (' + cidLabel[v.voted_for_cid] + ')' : ''}`));
+      head.appendChild(el('span', { class: `vote-origin ${v.origin === 'stance' ? 'stance' : 'silent'}` },
+        voteOriginLabel(v)));
       row.appendChild(head);
       if (v.change_basis) {
         row.appendChild(el('div', { class: 'meta-objection-text' }, '依据:' + v.change_basis));
@@ -1430,6 +1454,8 @@ function renderVotePanelBody(votes, tally, consolidated) {
       : '(未明确)';
     head.appendChild(el('span', { class: 'vote-target' }, target));
     if (v.changed_from_analysis) head.appendChild(el('span', { class: 'vote-changed' }, '⟳ 改变倾向'));
+    head.appendChild(el('span', { class: `vote-origin ${v.origin === 'stance' ? 'stance' : 'silent'}` },
+      voteOriginLabel(v)));
     row.appendChild(head);
     if (v.error) row.appendChild(el('div', { class: 'position-error' }, `[未响应] ${v.error}`));
     else {
@@ -1444,13 +1470,16 @@ function renderVotePanelBody(votes, tally, consolidated) {
   return wrap;
 }
 
-function renderMessageEl(m) {
+function renderMessageEl(m, context = {}) {
   const isUser = m.sender_id === 'user';
   const isMod = m.sender_id === '__moderator__';
   const isSys = m.sender_id === 'system';
+  const isHistoricalFinal = m.kind === 'final_summary'
+    && context.finalCount > 1
+    && m.id !== context.currentFinalId;
   const fromCls = isUser ? 'from-user' : isMod ? 'from-moderator' : isSys ? 'from-system' : 'from-agent';
   const wrapper = el('div', {
-    class: `msg ${fromCls} kind-${m.kind || 'message'} mode-${m.mode || 'chat'}`,
+    class: `msg ${fromCls} kind-${m.kind || 'message'} mode-${m.mode || 'chat'}${isHistoricalFinal ? ' historical-final' : ''}`,
     attrs: { 'data-message-id': m.id },
   });
   wrapper.appendChild(buildAvatarEl(m.sender_id, m.sender_name, isUser, isMod, isSys));
@@ -1484,9 +1513,19 @@ function renderMessageEl(m) {
     lab = ['🎙 立场表态', 'var(--moderator)'];
   }
   if (lab) meta.appendChild(el('span', { style: `color: ${lab[1]}` }, lab[0]));
+  if (m.kind === 'final_summary') {
+    const round = m.extra && m.extra.vote_round ? `第 ${m.extra.vote_round} 轮` : '';
+    meta.appendChild(el('span', {
+      class: isHistoricalFinal ? 'final-state-badge old' : 'final-state-badge current',
+    }, isHistoricalFinal ? `${round ? round + ' · ' : ''}历史结论` : `${round ? round + ' · ' : ''}当前结论`));
+  }
   body.appendChild(meta);
 
   const bubble = el('div', { class: 'bubble' });
+  if (isHistoricalFinal) {
+    bubble.appendChild(el('div', { class: 'historical-final-note' },
+      '这是一轮已被后续推翻/重跑取代的历史结论，仅供回溯。当前有效结论见本会话最后一条最终汇总。'));
+  }
   // 结构化气泡：根据 kind 选不同的渲染
   if (m.kind === 'position_snapshot' && m.extra && Array.isArray(m.extra.positions)) {
     bubble.appendChild(renderPositionSnapshotBody(m.extra.positions));
@@ -2768,7 +2807,11 @@ function handleEvent(event) {
 
 function appendStreamingMessage(msg) {
   const box = $('#messages');
-  const elNode = renderMessageEl(msg);
+  const finalIds = (state.messages || []).filter(m => m.kind === 'final_summary').map(m => m.id);
+  const elNode = renderMessageEl(msg, {
+    currentFinalId: finalIds.length ? finalIds[finalIds.length - 1] : null,
+    finalCount: finalIds.length,
+  });
   // 为流式消息加一个 typing 光标
   const bubble = elNode.querySelector('.bubble');
   if (bubble) {
@@ -2810,7 +2853,11 @@ function finalizeStreamingMessage(msg) {
   } else {
     // 不是流式起头的消息，直接渲染
     state.messages.push(msg);
-    $('#messages').appendChild(renderMessageEl(msg));
+    const finalIds = (state.messages || []).filter(m => m.kind === 'final_summary').map(m => m.id);
+    $('#messages').appendChild(renderMessageEl(msg, {
+      currentFinalId: finalIds.length ? finalIds[finalIds.length - 1] : null,
+      finalCount: finalIds.length,
+    }));
   }
   // 如果是 final_summary，刷新 chat 头部以显示"推翻/归档"按钮
   if (msg.kind === 'final_summary') {

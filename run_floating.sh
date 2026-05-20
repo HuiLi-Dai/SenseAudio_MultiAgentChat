@@ -9,6 +9,10 @@ LOG_FILE="$LOG_DIR/floating.log"
 
 mkdir -p "$LOG_DIR"
 
+floating_pids() {
+    pgrep -f "[f]loating_button\.py" 2>/dev/null || true
+}
+
 is_running() {
     [ -f "$PID_FILE" ] || return 1
     local pid
@@ -28,6 +32,13 @@ case "$cmd" in
             echo "[floating] 已经在运行 (PID=$(cat $PID_FILE))"
             exit 0
         fi
+        existing_pids=$(floating_pids)
+        if [ -n "$existing_pids" ]; then
+            first_pid=$(echo "$existing_pids" | head -n 1)
+            echo "$first_pid" > "$PID_FILE"
+            echo "[floating] 已经在运行 (PID=$(echo $existing_pids | tr ' ' ','))"
+            exit 0
+        fi
         nohup "$VENV_PY" "$SCRIPT_DIR/scripts/floating_button.py" \
             >"$LOG_FILE" 2>&1 &
         bg_pid=$!
@@ -44,30 +55,44 @@ case "$cmd" in
         fi
         ;;
     stop)
-        if ! is_running; then
+        target_pids=$(floating_pids)
+        if [ -z "$target_pids" ] && ! is_running; then
             echo "[floating] 未运行"
             rm -f "$PID_FILE"
             exit 0
         fi
-        pid=$(cat "$PID_FILE")
-        kill "$pid" 2>/dev/null || true
+        if [ -z "$target_pids" ]; then
+            target_pids=$(cat "$PID_FILE" 2>/dev/null || true)
+        fi
+        echo "[floating] 停止 $(echo $target_pids | tr ' ' ',')"
+        echo "$target_pids" | xargs kill 2>/dev/null || true
         for i in 1 2 3 4 5; do
-            kill -0 "$pid" 2>/dev/null || break
+            target_pids=$(floating_pids)
+            [ -z "$target_pids" ] && break
             sleep 0.2
         done
-        kill -9 "$pid" 2>/dev/null || true
+        target_pids=$(floating_pids)
+        [ -n "$target_pids" ] && echo "$target_pids" | xargs kill -9 2>/dev/null || true
         rm -f "$PID_FILE"
         echo "[floating] 已停止"
         ;;
+    restart)
+        bash "$0" stop || true
+        sleep 0.3
+        bash "$0" start
+        ;;
     status)
-        if is_running; then
+        real_pids=$(floating_pids)
+        if [ -n "$real_pids" ]; then
+            echo "[floating] 运行中 PID=$(echo $real_pids | tr ' ' ',')"
+        elif is_running; then
             echo "[floating] 运行中 PID=$(cat $PID_FILE)"
         else
             echo "[floating] 未运行"
         fi
         ;;
     *)
-        echo "用法: bash run_floating.sh {start|stop|status}" >&2
+        echo "用法: bash run_floating.sh {start|stop|restart|status}" >&2
         exit 1
         ;;
 esac
