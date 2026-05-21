@@ -1,4 +1,4 @@
-# Windows 入口脚本：Claw 在 Windows 上调用此脚本启动 skill
+﻿# Windows 入口脚本：Claw 在 Windows 上调用此脚本启动 skill
 #
 # 关键职责：
 #   1) 首次进入：检测 .venv 缺失 → 自动跑 install.sh（Windows 用 bash，WSL/Git Bash）

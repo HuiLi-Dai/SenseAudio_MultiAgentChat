@@ -1,4 +1,4 @@
-# Windows daemon 管理脚本
+﻿# Windows daemon 管理脚本
 # 启动/停止后端服务和悬浮窗服务
 #
 # 用法:
@@ -25,9 +25,9 @@ if (-not (Test-Path $LogDir)) {
 }
 
 function Test-ProcessRunning {
-    param([int]$Pid)
+    param([int]$ProcessId)
     try {
-        Get-Process -Id $Pid -ErrorAction Stop | Out-Null
+        Get-Process -Id $ProcessId -ErrorAction Stop | Out-Null
         return $true
     } catch {
         return $false
@@ -47,19 +47,18 @@ function Start-Daemon {
     Write-Host "[daemon] 启动 Python 后端服务..."
     try {
         if (Test-Path $RuntimePidFile) {
-            $pid = Get-Content $RuntimePidFile -ErrorAction SilentlyContinue
-            if ($pid -and (Test-ProcessRunning $pid)) {
-                Write-Host "[daemon] 后端已运行 (PID=$pid)"
+            $procId = Get-Content $RuntimePidFile -ErrorAction SilentlyContinue
+            if ($procId -and (Test-ProcessRunning $procId)) {
+                Write-Host "[daemon] 后端已运行 (PID=$procId)"
                 goto StartFloating
             } else {
                 Remove-Item $RuntimePidFile -Force -ErrorAction SilentlyContinue
             }
         }
 
-        $process = Start-Process -FilePath $VenvPy -ArgumentList $BackendScript `
+        $process = Start-Process -FilePath $VenvPy -ArgumentList @($BackendScript, "serve") `
             -WindowStyle Hidden -PassThru `
-            -RedirectStandardOutput $RuntimeLogFile `
-            -RedirectStandardError $RuntimeLogFile
+            -RedirectStandardOutput $RuntimeLogFile
 
         if ($process) {
             $process.Id | Out-File $RuntimePidFile -NoNewline
@@ -79,9 +78,9 @@ StartFloating:
     Write-Host "[daemon] 启动悬浮窗服务..."
     try {
         if (Test-Path $FloatingPidFile) {
-            $pid = Get-Content $FloatingPidFile -ErrorAction SilentlyContinue
-            if ($pid -and (Test-ProcessRunning $pid)) {
-                Write-Host "[daemon] ✓ 悬浮窗已运行 (PID=$pid)"
+            $procId = Get-Content $FloatingPidFile -ErrorAction SilentlyContinue
+            if ($procId -and (Test-ProcessRunning $procId)) {
+                Write-Host "[daemon] ✓ 悬浮窗已运行 (PID=$procId)"
                 return $true
             } else {
                 Remove-Item $FloatingPidFile -Force -ErrorAction SilentlyContinue
@@ -90,8 +89,7 @@ StartFloating:
 
         $floatingProcess = Start-Process -FilePath $VenvPy -ArgumentList $FloatingScript `
             -WindowStyle Hidden -PassThru `
-            -RedirectStandardOutput $FloatingLogFile `
-            -RedirectStandardError $FloatingLogFile
+            -RedirectStandardOutput $FloatingLogFile
 
         if ($floatingProcess) {
             $floatingProcess.Id | Out-File $FloatingPidFile -NoNewline
@@ -118,10 +116,10 @@ function Stop-Daemon {
 
     # 停止后端
     if (Test-Path $RuntimePidFile) {
-        $pid = Get-Content $RuntimePidFile -ErrorAction SilentlyContinue
-        if ($pid) {
+        $procId = Get-Content $RuntimePidFile -ErrorAction SilentlyContinue
+        if ($procId) {
             try {
-                Stop-Process -Id $pid -Force -ErrorAction SilentlyContinue
+                Stop-Process -Id $procId -Force -ErrorAction SilentlyContinue
                 Write-Host "[daemon] ✓ 后端已停止"
             } catch {
                 Write-Host "[daemon] 后端停止失败（可能已退出）"
@@ -132,10 +130,10 @@ function Stop-Daemon {
 
     # 停止浮窗
     if (Test-Path $FloatingPidFile) {
-        $pid = Get-Content $FloatingPidFile -ErrorAction SilentlyContinue
-        if ($pid) {
+        $procId = Get-Content $FloatingPidFile -ErrorAction SilentlyContinue
+        if ($procId) {
             try {
-                Stop-Process -Id $pid -Force -ErrorAction SilentlyContinue
+                Stop-Process -Id $procId -Force -ErrorAction SilentlyContinue
                 Write-Host "[daemon] ✓ 悬浮窗已停止"
             } catch {
                 Write-Host "[daemon] 悬浮窗停止失败（可能已退出）"
@@ -151,9 +149,9 @@ function Show-Status {
     Write-Host ""
     Write-Host "=== 后端服务 ==="
     if (Test-Path $RuntimePidFile) {
-        $pid = Get-Content $RuntimePidFile -ErrorAction SilentlyContinue
-        if ($pid -and (Test-ProcessRunning $pid)) {
-            Write-Host "[daemon] ✓ 运行中 (PID=$pid)"
+        $procId = Get-Content $RuntimePidFile -ErrorAction SilentlyContinue
+        if ($procId -and (Test-ProcessRunning $procId)) {
+            Write-Host "[daemon] ✓ 运行中 (PID=$procId)"
         } else {
             Write-Host "[daemon] ✗ 未运行"
         }
@@ -164,9 +162,9 @@ function Show-Status {
     Write-Host ""
     Write-Host "=== 悬浮窗服务 ==="
     if (Test-Path $FloatingPidFile) {
-        $pid = Get-Content $FloatingPidFile -ErrorAction SilentlyContinue
-        if ($pid -and (Test-ProcessRunning $pid)) {
-            Write-Host "[daemon] ✓ 运行中 (PID=$pid)"
+        $procId = Get-Content $FloatingPidFile -ErrorAction SilentlyContinue
+        if ($procId -and (Test-ProcessRunning $procId)) {
+            Write-Host "[daemon] ✓ 运行中 (PID=$procId)"
         } else {
             Write-Host "[daemon] ✗ 未运行"
         }

@@ -1,7 +1,6 @@
 PyYAML
-# 给 urllib 提供 CA bundle —— 不带这个，audioclaw 装的 venv 跑 https 调用会报
-# `[SSL: CERTIFICATE_VERIFY_FAILED] unable to get local issuer certificate`
 certifi
-# macOS 悬浮窗按钮（仅 macOS 需要；Windows/Linux 跳过会报错但不影响 Web 服务）
 pyobjc-core; sys_platform == 'darwin'
 pyobjc-framework-Cocoa; sys_platform == 'darwin'
+pystray; sys_platform == 'win32'
+Pillow; sys_platform == 'win32'

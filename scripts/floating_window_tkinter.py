@@ -27,21 +27,23 @@ class FloatingWindow:
         self.root.attributes('-transparentcolor', '#f0f0f0')
         self.root.config(bg='#f0f0f0')
 
-        # 创建圆球 canvas
+        # 创建圆球 canvas（增大尺寸，改进抗锯齿）
         self.canvas = tk.Canvas(
             self.root,
             width=80,
             height=80,
             bg='#f0f0f0',
-            highlightthickness=0
+            highlightthickness=0,
+            relief='flat',
+            bd=0
         )
-        self.canvas.pack()
+        self.canvas.pack(fill='both', expand=True)
 
         # 绘制紫色圆球
         self._draw_circle()
 
-        # 绑定事件
-        self.canvas.bind('<Button-1>', self._on_left_click)
+        # 绑定事件（改为 ButtonRelease 以支持拖拽和点击区分）
+        self.canvas.bind('<Button-1>', self._on_press)
         self.canvas.bind('<Button-3>', self._on_right_click)
         self.canvas.bind('<B1-Motion>', self._on_drag)
         self.canvas.bind('<ButtonRelease-1>', self._on_release)
@@ -51,6 +53,7 @@ class FloatingWindow:
         self.drag_start_y = 0
         self.window_start_x = 0
         self.window_start_y = 0
+        self.mouse_moved = False  # 记录鼠标是否移动过
 
         # 配置文件位置
         self.config_dir = Path.home() / '.audioclaws' / 'skills' / 'SenseAudio_MultiAgentChat'
@@ -64,29 +67,45 @@ class FloatingWindow:
         self.web_url = 'http://127.0.0.1:50519'
 
     def _draw_circle(self):
-        """绘制紫色圆球"""
+        """绘制紫色圆球（高质量渲染）"""
         self.canvas.delete('all')
-        # 紫色渐变效果（用两个圆模拟）
+        # 主圆球（减小线宽使边缘更平滑）
         self.canvas.create_oval(
-            5, 5, 75, 75,
-            fill='#8B5CF6',  # 紫色
+            2, 2, 78, 78,
+            fill='#8B5CF6',  # 紫色 (#8B5CF6)
             outline='#7C3AED',  # 深紫色边框
-            width=2
+            width=1
         )
-        # 高亮点（左上角）
+        # 内部渐变效果（用椭圆模拟深度）
         self.canvas.create_oval(
-            15, 15, 30, 30,
+            8, 8, 72, 72,
             fill='#A78BFA',  # 浅紫色
             outline='',
         )
+        # 高亮点（模拟光泽，左上）
+        self.canvas.create_oval(
+            12, 12, 28, 28,
+            fill='#C4B5FD',  # 更浅的紫色
+            outline='',
+        )
 
-    def _on_left_click(self, event):
-        """左键单击 → 打开 Web UI"""
-        self._open_web_ui()
+    def _on_press(self, event):
+        """鼠标按下 → 记录初始状态"""
+        self.mouse_moved = False
 
     def _on_right_click(self, event):
         """右键菜单"""
-        menu = tk.Menu(self.root, tearoff=0)
+        menu = tk.Menu(
+            self.root,
+            tearoff=0,
+            bg='#f3f4f6',
+            fg='#111827',
+            activebackground='#8B5CF6',
+            activeforeground='#ffffff',
+            relief='flat',
+            bd=0,
+            font=('System', 11)
+        )
         menu.add_command(label='打开 Web UI', command=self._open_web_ui)
         menu.add_command(label='显示日志', command=self._show_logs)
         menu.add_separator()
@@ -124,6 +143,8 @@ class FloatingWindow:
 
     def _on_drag(self, event):
         """拖拽窗口"""
+        self.mouse_moved = True
+
         if not self.dragging:
             self.dragging = True
             self.drag_start_x = event.x_root
@@ -142,10 +163,14 @@ class FloatingWindow:
         self.root.geometry(f'80x80+{new_x}+{new_y}')
 
     def _on_release(self, event):
-        """拖拽结束，保存位置"""
+        """鼠标松手 → 如果是纯点击（没有拖拽）则打开 Web UI"""
         if self.dragging:
+            # 拖拽结束，保存位置
             self.dragging = False
             self._save_position()
+        elif not self.mouse_moved:
+            # 纯点击（没有移动鼠标），打开 Web UI
+            self._open_web_ui()
 
     def _load_position(self):
         """从配置文件加载窗口位置"""
