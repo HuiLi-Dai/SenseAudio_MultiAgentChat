@@ -66,6 +66,7 @@ rsync -a \
     --exclude '.gitignore' \
     --exclude '.claude/' \
     --exclude 'dist/' \
+    --exclude 'test_reports/' \
     --exclude '.DS_Store' \
     --exclude '*.bak' \
     --exclude '*.tmp' \
