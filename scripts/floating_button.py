@@ -438,6 +438,8 @@ class FloatingButtonController(NSObject):
         self._tooltip_panel = None
         self._tooltip_view = None
         self._tooltip_show_timer = None
+        # 防抖：点击事件防抖（500ms）
+        self._last_click_time = 0
         self._setup()
         return self
 
@@ -775,6 +777,12 @@ class FloatingButtonController(NSObject):
                 self._showTooltipNow()
 
     def handleClick_(self, _sender):
+        # 防抖：500ms 内只响应一次
+        now = time.time()
+        if now - self._last_click_time < 0.5:
+            return
+        self._last_click_time = now
+
         running = is_daemon_running()
         if running:
             url = get_web_url()
