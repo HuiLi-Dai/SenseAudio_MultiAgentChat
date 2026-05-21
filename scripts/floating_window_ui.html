@@ -1,0 +1,289 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>SenseAudio 智囊团</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Helvetica Neue', sans-serif;
+            background: transparent;
+            height: 100vh;
+            display: flex;
+            align-items: flex-end;
+            justify-content: flex-end;
+            padding: 20px;
+            overflow: hidden;
+        }
+
+        .floating-window {
+            width: 80px;
+            height: 80px;
+            background: linear-gradient(135deg, #8B5CF6 0%, #7C3AED 100%);
+            border-radius: 50%;
+            box-shadow: 0 8px 24px rgba(139, 92, 246, 0.4);
+            cursor: grab;
+            user-select: none;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            position: relative;
+            transition: all 0.2s ease;
+            -webkit-app-region: no-drag;
+        }
+
+        .floating-window:hover {
+            transform: scale(1.05);
+            box-shadow: 0 12px 32px rgba(139, 92, 246, 0.5);
+        }
+
+        .floating-window:active {
+            transform: scale(0.95);
+        }
+
+        .floating-window.dragging {
+            cursor: grabbing;
+        }
+
+        /* 内部装饰 */
+        .floating-window::before {
+            content: '';
+            position: absolute;
+            width: 24px;
+            height: 24px;
+            background: radial-gradient(circle at 30% 30%, rgba(255, 255, 255, 0.4), transparent);
+            border-radius: 50%;
+            top: 12px;
+            left: 12px;
+        }
+
+        /* 右键菜单 */
+        .context-menu {
+            position: absolute;
+            background: white;
+            border-radius: 8px;
+            box-shadow: 0 4px 16px rgba(0, 0, 0, 0.15);
+            min-width: 160px;
+            z-index: 10000;
+            display: none;
+            overflow: hidden;
+        }
+
+        .context-menu.show {
+            display: block;
+        }
+
+        .context-menu-item {
+            padding: 10px 16px;
+            cursor: pointer;
+            font-size: 14px;
+            color: #333;
+            transition: background 0.15s;
+            border-bottom: 1px solid #f0f0f0;
+        }
+
+        .context-menu-item:last-child {
+            border-bottom: none;
+        }
+
+        .context-menu-item:hover {
+            background: #f5f5f5;
+        }
+
+        .context-menu-item.danger:hover {
+            background: #fee;
+            color: #d32f2f;
+        }
+
+        /* 用户信息提示 */
+        .user-tooltip {
+            position: absolute;
+            background: rgba(0, 0, 0, 0.9);
+            color: white;
+            padding: 8px 12px;
+            border-radius: 6px;
+            font-size: 12px;
+            white-space: nowrap;
+            bottom: 100px;
+            left: 50%;
+            transform: translateX(-50%);
+            display: none;
+            pointer-events: none;
+            z-index: 10001;
+        }
+
+        .user-tooltip.show {
+            display: block;
+        }
+    </style>
+</head>
+<body>
+    <div class="floating-window" id="floatingWindow">
+        <div class="context-menu" id="contextMenu">
+            <div class="context-menu-item" onclick="openWebUI()">打开 Web UI</div>
+            <div class="context-menu-item" onclick="showLogs()">显示日志</div>
+            <div class="context-menu-item danger" onclick="exitApp()">退出</div>
+        </div>
+        <div class="user-tooltip" id="userTooltip"></div>
+    </div>
+
+    <script>
+        let isDragging = false;
+        let startX = 0;
+        let startY = 0;
+        let initialX = 0;
+        let initialY = 0;
+        let lastClickTime = 0;
+        const clickDebounce = 500;
+
+        const floatingWindow = document.getElementById('floatingWindow');
+        const contextMenu = document.getElementById('contextMenu');
+        const userTooltip = document.getElementById('userTooltip');
+
+        // 从 Python 后端获取数据
+        async function updateUserInfo() {
+            try {
+                const user = await pywebview.api.get_user_info();
+                if (user && user.name) {
+                    userTooltip.textContent = `${user.name} (${user.status || '已激活'})`;
+                    userTooltip.classList.add('show');
+                    setTimeout(() => {
+                        userTooltip.classList.remove('show');
+                    }, 3000);
+                }
+            } catch (error) {
+                console.error('Failed to get user info:', error);
+            }
+        }
+
+        // 点击处理（防抖）
+        floatingWindow.addEventListener('mousedown', (e) => {
+            startX = e.clientX;
+            startY = e.clientY;
+            initialX = floatingWindow.offsetLeft;
+            initialY = floatingWindow.offsetTop;
+
+            // 右键菜单
+            if (e.button === 2) {
+                e.preventDefault();
+                showContextMenu(e.clientX, e.clientY);
+                return;
+            }
+
+            isDragging = false;
+        });
+
+        floatingWindow.addEventListener('mousemove', (e) => {
+            if (e.buttons !== 1) return; // 只在左键按下时拖拽
+
+            const moveX = Math.abs(e.clientX - startX);
+            const moveY = Math.abs(e.clientY - startY);
+
+            if (moveX > 5 || moveY > 5) {
+                isDragging = true;
+                floatingWindow.classList.add('dragging');
+                contextMenu.classList.remove('show');
+
+                // 移动窗口
+                const deltaX = e.clientX - startX;
+                const deltaY = e.clientY - startY;
+                floatingWindow.style.right = `${20 - deltaX}px`;
+                floatingWindow.style.bottom = `${20 - deltaY}px`;
+            }
+        });
+
+        floatingWindow.addEventListener('mouseup', (e) => {
+            floatingWindow.classList.remove('dragging');
+
+            if (!isDragging) {
+                // 单击 - 打开 Web UI（防抖）
+                const now = Date.now();
+                if (now - lastClickTime > clickDebounce) {
+                    lastClickTime = now;
+                    openWebUI();
+                }
+            } else {
+                // 拖拽结束 - 保存位置
+                savePosition();
+            }
+
+            isDragging = false;
+        });
+
+        floatingWindow.addEventListener('contextmenu', (e) => {
+            e.preventDefault();
+            showContextMenu(e.clientX, e.clientY);
+        });
+
+        function showContextMenu(x, y) {
+            contextMenu.style.left = `${x}px`;
+            contextMenu.style.top = `${y}px`;
+            contextMenu.classList.add('show');
+
+            // 点击其他地方关闭菜单
+            document.addEventListener('click', closeContextMenu, { once: true });
+        }
+
+        function closeContextMenu() {
+            contextMenu.classList.remove('show');
+        }
+
+        async function openWebUI() {
+            try {
+                await pywebview.api.open_web_ui();
+            } catch (error) {
+                console.error('Failed to open web UI:', error);
+            }
+        }
+
+        async function showLogs() {
+            try {
+                await pywebview.api.show_logs();
+            } catch (error) {
+                console.error('Failed to show logs:', error);
+            }
+        }
+
+        function exitApp() {
+            closeContextMenu();
+            savePosition();
+            pywebview.api.exit_app();
+        }
+
+        async function savePosition() {
+            try {
+                const right = parseInt(floatingWindow.style.right) || 20;
+                const bottom = parseInt(floatingWindow.style.bottom) || 20;
+                await pywebview.api.save_position(right, bottom);
+            } catch (error) {
+                console.error('Failed to save position:', error);
+            }
+        }
+
+        // 加载保存的位置
+        async function loadPosition() {
+            try {
+                const pos = await pywebview.api.load_position();
+                if (pos) {
+                    floatingWindow.style.right = `${pos.right}px`;
+                    floatingWindow.style.bottom = `${pos.bottom}px`;
+                }
+            } catch (error) {
+                console.error('Failed to load position:', error);
+            }
+        }
+
+        // 初始化
+        window.addEventListener('pywebviewready', () => {
+            loadPosition();
+            updateUserInfo();
+        });
+    </script>
+</body>
+</html>

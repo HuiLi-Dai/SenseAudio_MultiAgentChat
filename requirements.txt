@@ -2,5 +2,4 @@ PyYAML
 certifi
 pyobjc-core; sys_platform == 'darwin'
 pyobjc-framework-Cocoa; sys_platform == 'darwin'
-pystray; sys_platform == 'win32'
-Pillow; sys_platform == 'win32'
+pywebview >= 4.0
