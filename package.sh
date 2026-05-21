@@ -67,6 +67,8 @@ rsync -a \
     --exclude '.claude/' \
     --exclude 'dist/' \
     --exclude 'test_reports/' \
+    --exclude 'test_execution/' \
+    --exclude 'test_quant_tool/' \
     --exclude '.DS_Store' \
     --exclude '*.bak' \
     --exclude '*.tmp' \
