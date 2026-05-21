@@ -14,12 +14,14 @@
         body {
             font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Helvetica Neue', sans-serif;
             background: transparent;
-            height: 100vh;
+            width: 100px;
+            height: 100px;
             display: flex;
-            align-items: flex-end;
-            justify-content: flex-end;
-            padding: 20px;
+            align-items: center;
+            justify-content: center;
             overflow: hidden;
+            -webkit-user-select: none;
+            user-select: none;
         }
 
         .floating-window {
@@ -27,40 +29,47 @@
             height: 80px;
             background: linear-gradient(135deg, #8B5CF6 0%, #7C3AED 100%);
             border-radius: 50%;
-            box-shadow: 0 8px 24px rgba(139, 92, 246, 0.4);
+            box-shadow: 0 8px 24px rgba(139, 92, 246, 0.4),
+                        inset 1px 1px 2px rgba(255, 255, 255, 0.3);
             cursor: grab;
             user-select: none;
             display: flex;
             align-items: center;
             justify-content: center;
-            position: relative;
-            transition: all 0.2s ease;
-            -webkit-app-region: no-drag;
+            position: fixed;
+            right: 20px;
+            bottom: 20px;
+            z-index: 10000;
+            transition: all 0.15s ease;
         }
 
         .floating-window:hover {
-            transform: scale(1.05);
-            box-shadow: 0 12px 32px rgba(139, 92, 246, 0.5);
+            transform: scale(1.08);
+            box-shadow: 0 12px 32px rgba(139, 92, 246, 0.5),
+                        inset 1px 1px 2px rgba(255, 255, 255, 0.3);
         }
 
         .floating-window:active {
-            transform: scale(0.95);
+            transform: scale(0.92);
         }
 
         .floating-window.dragging {
             cursor: grabbing;
+            box-shadow: 0 16px 40px rgba(139, 92, 246, 0.6),
+                        inset 1px 1px 2px rgba(255, 255, 255, 0.3);
         }
 
-        /* 内部装饰 */
+        /* 内部装饰 - 高亮点 */
         .floating-window::before {
             content: '';
             position: absolute;
-            width: 24px;
-            height: 24px;
-            background: radial-gradient(circle at 30% 30%, rgba(255, 255, 255, 0.4), transparent);
+            width: 28px;
+            height: 28px;
+            background: radial-gradient(circle at 35% 35%, rgba(255, 255, 255, 0.5), transparent);
             border-radius: 50%;
-            top: 12px;
-            left: 12px;
+            top: 10px;
+            left: 10px;
+            pointer-events: none;
         }
 
         /* 右键菜单 */
@@ -258,9 +267,9 @@
 
         async function savePosition() {
             try {
-                const right = parseInt(floatingWindow.style.right) || 20;
-                const bottom = parseInt(floatingWindow.style.bottom) || 20;
-                await pywebview.api.save_position(right, bottom);
+                const x = parseInt(floatingWindow.style.left) || 100;
+                const y = parseInt(floatingWindow.style.top) || 100;
+                await pywebview.api.save_position(x, y);
             } catch (error) {
                 console.error('Failed to save position:', error);
             }
@@ -270,9 +279,11 @@
         async function loadPosition() {
             try {
                 const pos = await pywebview.api.load_position();
-                if (pos) {
-                    floatingWindow.style.right = `${pos.right}px`;
-                    floatingWindow.style.bottom = `${pos.bottom}px`;
+                if (pos && pos.x && pos.y) {
+                    floatingWindow.style.left = `${pos.x}px`;
+                    floatingWindow.style.top = `${pos.y}px`;
+                    floatingWindow.style.right = 'auto';
+                    floatingWindow.style.bottom = 'auto';
                 }
             } catch (error) {
                 console.error('Failed to load position:', error);

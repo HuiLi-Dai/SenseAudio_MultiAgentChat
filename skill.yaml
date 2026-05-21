@@ -1,10 +1,10 @@
 name: SenseAudio_MultiAgentChat
-version: 2.4.2
+version: 3.0.0
 description: >
   多 Agent 群聊与共识决策 skill。让用户从自己的 AudioClaw agent 实例中
   召集若干 agent 入群，由内置首席秘书协调讨论、单轮投票收口，形成最终推荐方案。
   支持 Web UI（浏览器打开）+ 后台 daemon 形态。
-  兼容 macOS 和 Windows。
+  macOS 原生实现 + Windows PyWebView 实现，双端完整支持。
 
 author: SenseTime
 license: MIT

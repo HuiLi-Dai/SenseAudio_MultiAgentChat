@@ -44,16 +44,9 @@ echo "[install] 验证依赖..."
 import sys
 required = [('yaml', 'YAML 配置')]
 if sys.platform == 'darwin':
-    required.extend([
-        ('AppKit', 'macOS 悬浮按钮 (PyObjC)'),
-        ('tkinter', 'Tkinter (通常随 Python 自带)')
-    ])
-elif sys.platform == 'win32':
-    required.extend([
-        ('tkinter', '悬浮窗'),
-        ('pystray', '系统托盘支持'),
-        ('PIL', 'Pillow 图像库')
-    ])
+    required.append(('AppKit', 'macOS 悬浮按钮 (PyObjC)'))
+else:
+    required.append(('webview', 'PyWebView 跨平台悬浮窗'))
 for mod, purpose in required:
     try:
         __import__(mod)
