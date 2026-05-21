@@ -33,7 +33,7 @@ write_plist() {
     <key>ProgramArguments</key>
     <array>
         <string>${VENV_PY}</string>
-        <string>${SCRIPT_DIR}/scripts/floating_button.py</string>
+        <string>${SCRIPT_DIR}/scripts/floating_window.py</string>
     </array>
     <key>RunAtLoad</key>
     <true/>

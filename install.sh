@@ -56,13 +56,24 @@ PY
 
 chmod +x install.sh run.sh run_daemon.sh run_floating.sh skill_entry.sh autostart.sh 2>/dev/null || true
 
-# macOS 自动注册 LaunchAgent，使悬浮按钮开机自启
+echo ""
+echo "[install] 启动悬浮窗服务..."
+
+# macOS: 注册开机自启 + 立即启动浮窗
 if [ "$(uname)" = "Darwin" ]; then
-    echo ""
-    echo "[install] 注册 macOS 开机自启（悬浮按钮）..."
     bash "$SCRIPT_DIR/autostart.sh" enable 2>&1 | sed 's/^/  /'
 fi
 
+# 跨平台立即启动浮窗
+bash "$SCRIPT_DIR/run_floating.sh" start 2>&1 | sed 's/^/  /'
+
 echo ""
 echo "[install] ✓ 安装完成"
-echo "[install] 屏幕右下角的紫色悬浮球已就位 — 点它即可启动并打开 Web UI"
+echo "[install]"
+echo "[install] 🎉 悬浮窗已启动！屏幕右下角应该看到紫色悬浮球"
+echo "[install]"
+echo "[install] 点击悬浮球可以："
+echo "[install]   • 启动多 Agent 群聊"
+echo "[install]   • 查看讨论历史"
+echo "[install]   • 配置 Agent"
+echo "[install]"

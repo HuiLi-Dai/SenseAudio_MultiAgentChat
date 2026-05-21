@@ -73,15 +73,22 @@ rsync -a \
     ./ "$STAGE/$NAME/"
 
 # 校验关键入口文件都在
-for f in SKILL.md skill.yaml tool.json install.sh skill_entry.sh requirements.txt scripts/floating_button.py scripts/agent_chat.py; do
+for f in SKILL.md skill.yaml tool.json install.sh skill_entry.sh requirements.txt scripts/agent_chat.py; do
     if [ ! -e "$STAGE/$NAME/$f" ]; then
         echo "[package][error] 缺关键文件: $f" >&2
         exit 1
     fi
 done
 
+# 至少要有一个浮窗入口（macOS 或跨平台）
+if [ ! -e "$STAGE/$NAME/scripts/floating_button.py" ] && [ ! -e "$STAGE/$NAME/scripts/floating_window.py" ]; then
+    echo "[package][error] 缺浮窗入口 (需要 floating_button.py 或 floating_window.py)" >&2
+    exit 1
+fi
+
 # 入口脚本统一加可执行位（rsync 通常会保留，但这里保险一下）
 chmod +x "$STAGE/$NAME"/{install.sh,run.sh,run_daemon.sh,run_floating.sh,skill_entry.sh,autostart.sh} 2>/dev/null || true
+chmod +x "$STAGE/$NAME"/{skill_entry.ps1,run_daemon.ps1} 2>/dev/null || true
 
 # 打 zip
 ( cd "$STAGE" && zip -qr "$ZIP" "$NAME" )

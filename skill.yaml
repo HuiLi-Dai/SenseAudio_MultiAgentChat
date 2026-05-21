@@ -1,14 +1,18 @@
 name: SenseAudio_MultiAgentChat
-version: 2.3.1-macos
+version: 2.4.0
 description: >
   多 Agent 群聊与共识决策 skill。让用户从自己的 AudioClaw agent 实例中
   召集若干 agent 入群，由内置首席秘书协调讨论、单轮投票收口，形成最终推荐方案。
   支持 Web UI（浏览器打开）+ 后台 daemon 形态。
+  兼容 macOS 和 Windows。
 
 author: SenseTime
 license: MIT
 
 entrypoint: bash skill_entry.sh start
+
+# Windows 额外入口（AudioClaw 在 Windows 上会调用此脚本）
+entrypoint_windows: powershell -ExecutionPolicy Bypass -File skill_entry.ps1 start
 
 prerequisites:
   - command: python3

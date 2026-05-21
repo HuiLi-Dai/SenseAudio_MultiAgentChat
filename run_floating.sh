@@ -10,7 +10,7 @@ LOG_FILE="$LOG_DIR/floating.log"
 mkdir -p "$LOG_DIR"
 
 floating_pids() {
-    pgrep -f "[f]loating_button\.py" 2>/dev/null || true
+    pgrep -f "[f]loating_window\.py" 2>/dev/null || true
 }
 
 is_running() {
@@ -39,7 +39,7 @@ case "$cmd" in
             echo "[floating] 已经在运行 (PID=$(echo $existing_pids | tr ' ' ','))"
             exit 0
         fi
-        nohup "$VENV_PY" "$SCRIPT_DIR/scripts/floating_button.py" \
+        nohup "$VENV_PY" "$SCRIPT_DIR/scripts/floating_window.py" \
             >"$LOG_FILE" 2>&1 &
         bg_pid=$!
         echo "$bg_pid" > "$PID_FILE"
