@@ -124,9 +124,9 @@ def _read_audioclaw_process_env() -> dict:
         ).stdout
     except Exception:
         return {}
-    # 找包含 'AudioClaw' 的进程行
+    # 找包含 'sowork' 或 'AudioClaw' 的进程行（兼容新旧版本）
     for line in out.splitlines():
-        if 'AudioClaw' not in line:
+        if 'sowork' not in line and 'AudioClaw' not in line:
             continue
         # 行格式：PID ... COMMAND ...key=val key=val...
         # 简单粗暴：抓所有 KEY=VALUE 形式（KEY 大写下划线）

@@ -1,7 +1,7 @@
 """audioclaw catalog 浏览 + agent 实例化协议封装。
 
-反向工程出的协议（2026-05-17 探得）：
-- catalog: /Applications/.../商汤输入法AudioClaw.app/Contents/Resources/roles/<role_id>/
+反向工程出的协议（2026-05-17 探得，2026-05-22 更新应用名为 sowork）：
+- catalog: /Applications/商汤输入法sowork.app/Contents/Resources/roles/<role_id>/
   含 IDENTITY.md / SOUL.md / USER.md / TOOLS.md / AGENTS.md / HEARTBEAT.md / <slug>.png
 - registry: ~/.audioclaws/openclaw.json → agents.list[]
 - 实例化 5 步：
@@ -28,7 +28,7 @@ from typing import List, Optional
 
 
 CATALOG_CANDIDATES = [
-    Path('/Applications/商汤输入法AudioClaw.app/Contents/Resources/roles'),
+    Path('/Applications/商汤输入法sowork.app/Contents/Resources/roles'),
 ]
 AUDIOCLAW_HOME = Path.home() / '.audioclaws'
 REGISTRY_PATH = AUDIOCLAW_HOME / 'openclaw.json'
