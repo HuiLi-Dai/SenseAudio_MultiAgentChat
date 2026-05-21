@@ -35,56 +35,82 @@ function Test-ProcessRunning {
 }
 
 function Start-Daemon {
-    Write-Host "[daemon] 启动后端服务..."
+    Write-Host "[daemon] 启动后端服务和悬浮窗..."
 
     if (-not (Test-Path $VenvPy)) {
         Write-Host "[daemon][error] Python 虚拟环境不存在，请先运行 install.sh" -ForegroundColor Red
+        Write-Host "[daemon][error] 找不到: $VenvPy"
         return $false
     }
 
-    # 检查是否已在运行
-    if (Test-Path $RuntimePidFile) {
-        $pid = Get-Content $RuntimePidFile -ErrorAction SilentlyContinue
-        if ($pid -and (Test-ProcessRunning $pid)) {
-            Write-Host "[daemon] 后端服务已运行 (PID=$pid)"
-        } else {
-            Remove-Item $RuntimePidFile -Force -ErrorAction SilentlyContinue
-        }
-    }
-
     # 启动后端
-    if (-not (Test-Path $RuntimePidFile) -or -not (Test-ProcessRunning (Get-Content $RuntimePidFile -ErrorAction SilentlyContinue))) {
-        Write-Host "[daemon] 启动 Python daemon..."
+    Write-Host "[daemon] 启动 Python 后端服务..."
+    try {
+        if (Test-Path $RuntimePidFile) {
+            $pid = Get-Content $RuntimePidFile -ErrorAction SilentlyContinue
+            if ($pid -and (Test-ProcessRunning $pid)) {
+                Write-Host "[daemon] 后端已运行 (PID=$pid)"
+                goto StartFloating
+            } else {
+                Remove-Item $RuntimePidFile -Force -ErrorAction SilentlyContinue
+            }
+        }
+
         $process = Start-Process -FilePath $VenvPy -ArgumentList $BackendScript `
             -WindowStyle Hidden -PassThru `
             -RedirectStandardOutput $RuntimeLogFile `
             -RedirectStandardError $RuntimeLogFile
-        $process.Id | Out-File $RuntimePidFile -NoNewline
-        Write-Host "[daemon] ✓ 后端已启动 (PID=$($process.Id))"
-        Start-Sleep -Milliseconds 500
+
+        if ($process) {
+            $process.Id | Out-File $RuntimePidFile -NoNewline
+            Write-Host "[daemon] ✓ 后端已启动 (PID=$($process.Id))"
+            Start-Sleep -Milliseconds 1000
+        } else {
+            Write-Host "[daemon][error] 后端启动失败"
+            return $false
+        }
+    } catch {
+        Write-Host "[daemon][error] 启动后端异常: $_"
+        return $false
     }
 
+StartFloating:
     # 启动浮窗
     Write-Host "[daemon] 启动悬浮窗服务..."
-    if (Test-Path $FloatingPidFile) {
-        $pid = Get-Content $FloatingPidFile -ErrorAction SilentlyContinue
-        if ($pid -and (Test-ProcessRunning $pid)) {
-            Write-Host "[daemon] 悬浮窗已运行 (PID=$pid)"
+    try {
+        if (Test-Path $FloatingPidFile) {
+            $pid = Get-Content $FloatingPidFile -ErrorAction SilentlyContinue
+            if ($pid -and (Test-ProcessRunning $pid)) {
+                Write-Host "[daemon] ✓ 悬浮窗已运行 (PID=$pid)"
+                return $true
+            } else {
+                Remove-Item $FloatingPidFile -Force -ErrorAction SilentlyContinue
+            }
+        }
+
+        $floatingProcess = Start-Process -FilePath $VenvPy -ArgumentList $FloatingScript `
+            -WindowStyle Hidden -PassThru `
+            -RedirectStandardOutput $FloatingLogFile `
+            -RedirectStandardError $FloatingLogFile
+
+        if ($floatingProcess) {
+            $floatingProcess.Id | Out-File $FloatingPidFile -NoNewline
+            Write-Host "[daemon] ✓ 悬浮窗已启动 (PID=$($floatingProcess.Id))"
+            Start-Sleep -Milliseconds 500
+            Write-Host "[daemon] 💜 屏幕应该已出现紫色悬浮球，点击即可打开群聊服务"
             return $true
         } else {
-            Remove-Item $FloatingPidFile -Force -ErrorAction SilentlyContinue
+            Write-Host "[daemon][error] 悬浮窗启动失败，检查日志: $FloatingLogFile"
+            if (Test-Path $FloatingLogFile) {
+                Write-Host ""
+                Get-Content $FloatingLogFile -Tail 20 | ForEach-Object { Write-Host "  $_" }
+            }
+            return $false
         }
+    } catch {
+        Write-Host "[daemon][error] 启动悬浮窗异常: $_"
+        return $false
     }
-
-    $floatingProcess = Start-Process -FilePath $VenvPy -ArgumentList $FloatingScript `
-        -WindowStyle Hidden -PassThru `
-        -RedirectStandardOutput $FloatingLogFile `
-        -RedirectStandardError $FloatingLogFile
-    $floatingProcess.Id | Out-File $FloatingPidFile -NoNewline
-    Write-Host "[daemon] ✓ 悬浮窗已启动 (PID=$($floatingProcess.Id))"
-    Write-Host "[daemon] 💜 屏幕应该已出现紫色悬浮球，点击即可打开群聊服务"
-
-    return $true
 }
 
 function Stop-Daemon {

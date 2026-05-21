@@ -9,17 +9,18 @@ import os
 
 # 脚本所在目录
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, SCRIPT_DIR)
 
-if sys.platform == 'darwin':
-    # macOS: 导入并运行 floating_button.py
-    sys.path.insert(0, SCRIPT_DIR)
-    from floating_button import main
-    if __name__ == '__main__':
-        main()
-else:
-    # Windows/Linux: 导入并运行 floating_window_tkinter.py
-    sys.path.insert(0, SCRIPT_DIR)
-    from floating_window_tkinter import FloatingWindow
-    if __name__ == '__main__':
+def main():
+    if sys.platform == 'darwin':
+        # macOS: 导入并运行 floating_button.py
+        from floating_button import main as macos_main
+        macos_main()
+    else:
+        # Windows/Linux: 导入并运行 floating_window_tkinter.py
+        from floating_window_tkinter import FloatingWindow
         window = FloatingWindow()
         window.run()
+
+if __name__ == '__main__':
+    main()

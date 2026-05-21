@@ -69,7 +69,13 @@ function Ensure-DaemonRunning {
         Write-Host "[skill_entry][error] 找不到 run_daemon.ps1"
         exit 1
     }
-    & powershell -ExecutionPolicy Bypass -File $RunDaemonPs1 -Command "start"
+    try {
+        & powershell -ExecutionPolicy Bypass -File $RunDaemonPs1 -Command "start" -ErrorAction Stop
+    } catch {
+        Write-Host "[skill_entry][error] daemon 启动失败: $_"
+        return $false
+    }
+    return $true
 }
 
 switch ($Command) {

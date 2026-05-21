@@ -10,7 +10,6 @@ import os
 import sys
 import subprocess
 import threading
-import requests
 from pathlib import Path
 
 class FloatingWindow:
