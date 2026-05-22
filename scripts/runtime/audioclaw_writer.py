@@ -21,6 +21,7 @@ import os
 import re
 import secrets
 import shutil
+import sys
 import tempfile
 import time
 from dataclasses import dataclass, asdict
@@ -28,9 +29,51 @@ from pathlib import Path
 from typing import List, Optional
 
 
-CATALOG_CANDIDATES = [
-    Path('/Applications/商汤输入法sowork.app/Contents/Resources/roles'),
-]
+def _find_windows_audioclaw_home() -> Optional[Path]:
+    """Windows 上查找 AudioClaw 安装目录。支持多种安装位置和名称。"""
+    if sys.platform != 'win32':
+        return None
+
+    # 常见的安装位置
+    program_files = [
+        Path('C:/Program Files/audioclaw'),
+        Path('C:/Program Files (x86)/audioclaw'),
+        Path('C:/Program Files/商汤输入法sowork'),
+        Path('C:/Program Files (x86)/商汤输入法sowork'),
+    ]
+
+    # 检查环境变量
+    env_path = os.environ.get('AUDIOCLAW_HOME')
+    if env_path:
+        p = Path(env_path)
+        if p.exists():
+            return p
+
+    # 检查已知路径
+    for p in program_files:
+        if p.exists():
+            return p
+
+    return None
+
+
+def _get_catalog_candidates() -> list:
+    """获取所有可能的 catalog 候选路径，跨平台兼容。"""
+    candidates = []
+
+    # macOS
+    candidates.append(Path('/Applications/商汤输入法sowork.app/Contents/Resources/roles'))
+
+    # Windows
+    if sys.platform == 'win32':
+        win_home = _find_windows_audioclaw_home()
+        if win_home:
+            candidates.append(win_home / 'resources' / 'roles')
+
+    return candidates
+
+
+CATALOG_CANDIDATES = _get_catalog_candidates()
 AUDIOCLAW_HOME = Path.home() / '.audioclaws'
 REGISTRY_PATH = AUDIOCLAW_HOME / 'openclaw.json'
 
