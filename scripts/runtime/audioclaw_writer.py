@@ -22,6 +22,7 @@ import re
 import secrets
 import shutil
 import tempfile
+import time
 from dataclasses import dataclass, asdict
 from pathlib import Path
 from typing import List, Optional
@@ -176,6 +177,9 @@ def instantiate_agent(role_id: str, display_name: Optional[str] = None) -> dict:
             'agentDir': str(agent_dir),
         })
         _save_registry_atomic(registry)
+        # 触发 AudioClaw fs watch：修改 registry mtime，让 AudioClaw 自动刷新 sidebar
+        now = time.time()
+        os.utime(REGISTRY_PATH, (now, now))
     except Exception:
         for p in rollback_paths:
             try:
