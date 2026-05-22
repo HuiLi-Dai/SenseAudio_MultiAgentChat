@@ -311,6 +311,58 @@ class ClassifyResult:
     raw: str = ''
 
 
+def _detect_chitchat(user_message: str) -> Optional[str]:
+    """检测明显的闲聊消息，如果是闲聊则返回直接回复文本，否则返回 None。
+
+    闲聊特征：
+    - 纯表达感受/寒暄（"同意"/"不错"/"哈哈"）
+    - 无具体问题或任务诉求
+    - 没有决策/分析/建议等关键词
+    """
+    msg = user_message.strip()
+    if not msg:
+        return None
+
+    # 闲聊关键词（短消息且包含这些词通常是闲聊）
+    chitchat_keywords = {
+        '哈哈', '同意', '不错', '有趣', '好玩', '笑', '点赞',
+        '厉害', '牛', '对对', '就是', '没错', '赞', '棒',
+        '开玩笑', '聊天', '吹牛', '闲聊', '聊天呢',
+    }
+
+    # 决策/分析关键词（包含这些词说明可能有实际诉求）
+    task_keywords = {
+        '分析', '评估', '建议', '比较', '选择', '方案', '怎么',
+        '什么', '如何', '能否', '可以', '应该', '该', '需要',
+        '问题', '困难', '帮', '做', '出', '如果', '假设',
+        '好不好', '是否', '行不行', '试试', '尝试',
+    }
+
+    msg_lower = msg.lower()
+
+    # 规则 1：极短消息（<10 字）且包含闲聊词，判定为闲聊
+    if len(msg) < 10 and any(kw in msg for kw in chitchat_keywords):
+        return '哈哈，确实！'
+
+    # 规则 2：消息长但无决策词 + 无问号 + 纯陈述，可能是闲聊
+    has_task_kw = any(kw in msg for kw in task_keywords)
+    has_question = '？' in msg or '?' in msg or '吗' in msg or '呢' in msg
+    has_emphasis = '！' in msg or '!' in msg
+
+    # 长闲聊：（没有任务词 + 没有问题 + 有表达词）= 闲聊
+    if not has_task_kw and not has_question and len(msg) > 15:
+        if any(kw in msg for kw in ['吹牛', '闲聊', '聊天', '日常', '分享']):
+            return f'哈哈，听起来很有趣！'
+
+    # 规则 3：纯感受表达（"我觉得"/"我认为" 但没有后续诉求）
+    if ('觉得' in msg or '认为' in msg or '想' in msg) and not has_task_kw:
+        # 检查是否是独立的看法（不是"我觉得X怎么做"）
+        if not any(char in msg for char in ['怎', '如何', '还是', '应该']):
+            return '明白你的想法！'
+
+    return None
+
+
 def _build_classify_prompt(
     *, user_info: UserInfo, members: List[AgentInstance],
     initial_topic: str, history: List[ChatMessage], user_message: str,
@@ -405,6 +457,16 @@ def classify_user_message(
     history: List[ChatMessage], user_message: str,
     chat_state_hint: str = '',
 ) -> ClassifyResult:
+    # 闲聊预检测：明显的闲聊消息直接返回 direct_answer，避免被误分为需要决策的议题
+    chitchat_detection = _detect_chitchat(user_message)
+    if chitchat_detection:
+        return ClassifyResult(
+            action='direct_answer',
+            direct_answer_text=chitchat_detection,
+            reason='检测到闲聊消息，直接回复',
+            raw=user_message
+        )
+
     msgs = _build_classify_prompt(
         user_info=user_info, members=members, initial_topic=initial_topic,
         history=history, user_message=user_message,
